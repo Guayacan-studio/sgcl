@@ -367,6 +367,8 @@ namespace sgcl::detail {
         }
 
         void _mark_reachable() noexcept {
+            // Pairs with the release store of each slot state read, relaxed, to build this list (SPEC.md §7).
+            std::atomic_thread_fence(std::memory_order_acquire);
             auto page = _reachable_pages;
             _reachable_pages = nullptr;
             while(page) {

@@ -257,6 +257,7 @@ Transitions; *M* is the allocating or storing mutator thread, *C* the collector:
 | (new page) → `Reserved` | M | page creation |
 | `Unused` → `Reserved` | M | the page is taken from the shared free-page list and its free slots refilled into the thread's pool |
 | `Reserved` → `Constructing` | M | `make_tracked`, before the constructor |
+| `Reserved` → `UniqueLock` | M | the storage of an array, once its header is written: it has no constructor to run |
 | `Constructing` → `UniqueLock` | M | the constructor returned |
 | `Constructing` → `BadAlloc` | M | the constructor threw |
 | `Used` → `Reachable` | M | write barrier: a non-null pointer to the slot was stored into any `tracked_ptr` (a slot already `Reachable` is left alone) |
@@ -538,6 +539,7 @@ Each handoff between a mutator and the collector is a release store paired with 
 | new thread record pushed (CAS) | thread-list head load |
 | thread record `is_deleted` | `is_deleted` before dropping the record |
 | child layout `final` | `final` before compacting the layout |
+| array header written, then slot state `UniqueLock` | slot states read, then a fence before tracing |
 | array `metadata` after the elements are zeroed | `metadata` before tracing the elements |
 | a child cell's initial null (a relaxed atomic store: the storage may already be traced, and null needs no ordering) | child-field loads while tracing |
 | page registry bit set (release) after the page header word | registry lookup (acquire) before reading the header |
