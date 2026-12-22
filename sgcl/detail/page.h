@@ -93,7 +93,8 @@ namespace sgcl::detail {
             auto page = Page::page_of(p);
             auto& state = page->states()[page->index_of(p)];
             if constexpr(S == State::Constructing || S == State::UniqueLock || S == State::BadAlloc) {
-                state.store(S, std::memory_order_relaxed);
+                // release: an array's header is written before its slot can be traced (SPEC.md §7).
+                state.store(S, std::memory_order_release);
                 // state_updated too: a slot that stays Constructing/UniqueLock while its page is already on the
                 // unreachable list must keep being rescanned, or the sweep could destroy it.
                 page->state_updated.store(true, std::memory_order_release);
