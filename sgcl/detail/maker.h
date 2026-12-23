@@ -127,7 +127,7 @@ namespace sgcl::detail {
             } else {
                 mem = thread.alocator<A>().alloc();
             }
-            Page::set_state<State::Constructing>(mem);
+            // No Constructing state: the collector would trace the slot, and read a header not yet written.
             new(mem) A(0, capacity);
             Page::set_state<State::UniqueLock>(mem);
             return (ArrayBase*)mem;
