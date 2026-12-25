@@ -40,7 +40,7 @@ def main() -> int:
     # an assert is a condition that is never false by design, and the plain build is the one that checks them.
     flags = "-O0 -DNDEBUG -fprofile-instr-generate -fcoverage-mapping -fprofile-update=atomic"
     # Continuous mode keeps the counts of the death tests' processes, which abort. Windows has none; its aborts are the
-    # same code as the others'. One file per process: joining a file that another process is counting in loses counts.
+    # same code as the others'. One file per process and image: joining a file that another one is counting in loses counts.
     continuous = "" if sys.platform == "win32" else "%c"
     if sys.platform == "linux":
         flags += " -mllvm -runtime-counter-relocation"
@@ -51,7 +51,7 @@ def main() -> int:
     profiles = BUILD / "profiles"
     shutil.rmtree(profiles, ignore_errors=True)
     exe = ".exe" if sys.platform == "win32" else ""
-    env = {**os.environ, "LLVM_PROFILE_FILE": str(profiles / f"%p{continuous}.profraw")}
+    env = {**os.environ, "LLVM_PROFILE_FILE": str(profiles / f"%p-%m{continuous}.profraw")}
     for _ in range(RUNS):
         for test in TESTS:
             subprocess.run([str(BUILD / (test + exe)), *(["--gtest_brief=1"] if "multi" not in test else [])],
