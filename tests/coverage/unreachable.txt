@@ -13,3 +13,9 @@ sgcl/state_impl.h: race: two threads must register the first page of the same le
 sgcl/state_impl.h: race: the loser of the same race
     ::operator delete(fresh);
     }
+
+sgcl/detail/thread.h: race: two threads must register at once
+    while(!threads_data.compare_exchange_weak(_data->next, _data, std::memory_order_release, std::memory_order_relaxed));
+
+sgcl/detail/page.h: race: the collector must demote the object between the load and the exchange
+    && !state.compare_exchange_weak(current, State::Reachable, std::memory_order_relaxed)) {
