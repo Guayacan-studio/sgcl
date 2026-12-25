@@ -18,7 +18,7 @@ defaults:
 
 env:
   # The commit of Guayacan-studio/NatPy whose tools/ measure and judge the coverage, and whose builder/ fetches LLVM-mingw.
-  NATPY_COMMIT: "@@NATPY_COMMIT@@"
+  NATPY_COMMIT: "1ee7e908fa5bfde480205ca2262738696ce4b7a4"
 
 jobs:
   test:
