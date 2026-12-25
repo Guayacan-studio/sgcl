@@ -71,7 +71,7 @@ jobs:
       - name: Test
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-          cmake --build build
+          cmake --build build -- -k 0
           build/tests/tests
           build/tests/static_init_test
           build/tests/multi_image/multi_image_test
