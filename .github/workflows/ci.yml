@@ -1,0 +1,119 @@
+name: CI
+
+# Runs on GitHub's own machines with a read-only token and no secret, so a pull request from a fork runs the same jobs.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The commit of Guayacan-studio/NatPy whose tools/ measure and judge the coverage, and whose builder/ fetches LLVM-mingw.
+  NATPY_COMMIT: "1ee7e908fa5bfde480205ca2262738696ce4b7a4"
+
+jobs:
+  test:
+    name: Test (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "macOS arm64, Apple Clang", id: macos, runner: macos-15 }
+          - { name: "Linux x64, Clang 19", id: linux, runner: ubuntu-24.04 }
+          - { name: "Windows x64, LLVM-mingw", id: windows, runner: windows-2025 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Guayacan-studio/NatPy
+          ref: ${{ env.NATPY_COMMIT }}
+          path: build-natpy
+          sparse-checkout: |
+            tools
+            builder
+          persist-credentials: false
+      - if: matrix.id == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends clang-19 llvm-19 lld-19 libclang-rt-19-dev ninja-build
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+      - if: matrix.id == 'macos'
+        run: command -v ninja || brew install ninja
+      # NatPy's own toolchain, checked against its pinned SHA-256.
+      - if: matrix.id == 'windows'
+        working-directory: build-natpy
+        run: |
+          python - <<'PY'
+          import os, sys
+          sys.path.insert(0, ".")
+          from builder import mingw_support
+          root = mingw_support.prepare_llvm_mingw_toolchain()
+          tools = mingw_support.resolve_llvm_mingw_bin_dir(root)
+          with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as path:
+              path.write(f"{tools}\n")
+          PY
+
+      # With assertions, which the measured build leaves out.
+      - name: Test
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          cmake --build build -- -k 0
+          build/tests/tests
+          build/tests/static_init_test
+          build/tests/multi_image/multi_image_test
+      - name: Measure the coverage
+        run: python3 tests/coverage/run.py measure --gate build-natpy
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: measurement-${{ matrix.id }}
+          path: build-coverage/measurement.json
+          retention-days: 7
+
+  coverage:
+    name: Coverage
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Guayacan-studio/NatPy
+          ref: ${{ env.NATPY_COMMIT }}
+          path: build-natpy
+          sparse-checkout: tools
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: measurement-*
+          path: measurements
+      - name: Compare the platforms' union with the baseline
+        id: check
+        run: |
+          shopt -s nullglob
+          python3 build-natpy/tools/coverage_gate.py --root . check measurements/*/measurement.json --out build-coverage/coverage
+      # The files to commit to tests/coverage/ when a rise is deliberate or less code is left untested.
+      - if: ${{ !cancelled() && steps.check.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-baseline
+          path: build-coverage/coverage/
+          if-no-files-found: ignore
+          retention-days: 30

@@ -1,0 +1,103 @@
+# What each platform saw of every item that one of them leaves uncovered. Written with baseline.txt.
+# `l` lines, `c` conditions; then the state on each platform; then a hash of each item's text.
+# platforms: macos-arm64 windows-x64 linux-x64
+sgcl/collector.h
+  c ttt 6f4519
+sgcl/detail/array.h
+  c ttt 3c6a0c
+sgcl/detail/array_base.h
+  l 100 f78da1
+sgcl/detail/child_pointers.h
+  c ttt 2605e3
+sgcl/detail/collector.h
+  l 000 ea91c6 1adfdd e2acde cc1d49 3d6d64 68753d 8f53c2
+  l 100 934123
+  l 101 31c2e5 9ebe92 d9b01b 8e3c37 6e1c10 661e1f cef576 9b3ef7 6e0012 f58845 cc9a0c f12456 12bd06 93cae3
+  l 101 b9cca9 d3ff08 95901c 4fdcc4 f82ee4
+  c 0b0 8a20a0 ee753f
+  c b0b feec08
+  c bfb d5c9d0 73e183 82252c f44e5d 73e183 82252c f44e5d
+  c btb 6b21ed e07147 91a7b0 1958c0
+  c f0f 33641f
+  c fff 1d43e6 f5702e 2c9f18 9bd6f9 f5702e 2c9f18 f6bcac 057d03 2d4066 b6c91a 1c7d6d
+  c ttt 9a1eb6 de3374 759c14 8f02f9 c13ddc
+sgcl/detail/counter.h
+  l 000 5da0b6 8faae2 bb2854 bcb9cc 961c97 5e6395 ffc06e a2eacc 3e5e23 29ba6e ac85ae a4e0ce 653567 8a2cd2
+  l 000 c0705f 7e031a 6aabcc daeecc e5bea1 46fd4b 1226ef 3524bf 7c5d96 47e099 337f8d a66c24 1226ef
+  c fff 94b3b8 a1c177
+sgcl/detail/fatal.h
+  l 000 ae08a5 661878 b84876 c6b6ca c68ab5 c6b6ca c68ab5 c6b6ca c68ab5 9584f8 c68ab5 fecb6b 4db1f2
+  l 101 3bb2a6 edd012 f6401e ffbc41 a8f248
+  c fff 6a90be 6a90be 6a90be
+sgcl/detail/maker.h
+  l 000 0dc733 9d2eb6 d8751b da9e73
+  l 100 6beeb5 6beeb5 cf8d60 5d57b6
+  c fff f0ccbc 4f0264
+  c ttt a8bc7f
+sgcl/detail/memory_counters.h
+  l 000 3c9683 5878d7 0def21 fc5ab3 978df7 ddf143 97f8d3 4a3e4c
+sgcl/detail/merge_sort.h
+  l 000 e34ac1 e1b2d3 e5be6a 1e585e
+  c fff f80722 2b2bac
+sgcl/detail/object_allocator.h
+  l 000 7cb81d 1c6c10 ef91ed aeb6c4
+  c fff c4de37 e3f353
+  c ttt a8e679
+sgcl/detail/page.h
+  l 000 a32982
+  l 111 9fee1f~
+  c fff 6e0157~
+sgcl/detail/page_info.h
+  l 000 514fd6 45b855 014fdf bae6b7 9955cc 6eaa5b 11f7b9 f94100 502739 41756f bae6b7 9955cc 6eaa5b
+  l 100 7ad9c7
+sgcl/detail/page_registry.h
+  l 000 07c45d d9b01b
+  l 011 07c45d d9b01b
+  l 101 2e4e15 d9b01b
+  c bfb 35fd7c
+  c fbb cb4583
+  c fff cb4583
+sgcl/detail/pointer.h
+  c btt 50c8ab
+sgcl/detail/pointer_pool.h
+  l 000 50aea6 255108 27d745
+sgcl/detail/pointer_pool_base.h
+  l 000 9078c8 4f25e5 46e059 366f74 7e3b69 9418c8
+sgcl/detail/stack_pointer_allocator.h
+  c bfb 9e4830
+sgcl/detail/thread.h
+  l 000 22c2f2 de17fa
+  l 100 b1644a
+  l 101 62ae76 9f4f9b
+  l 111 7a1cde~
+  c bfb 7edba4
+  c fff f7b50e~ abb509
+sgcl/state_impl.h
+  l --0 9220be 0e1784 046c35 b66903 d1ff21 d6bdad 6f40da 987711 72c630 4753ea 7d9362 cff60b 91c23d 928525
+  l --0 da7d2f 10fa8e 860ec1 3a946f fd5e35
+  l -0- eefe16 0e1784
+  l 0-- 3c18fe a932d0 d3e715
+  l 000 f9b9e3 a5b58c 4cbda5 4196a1
+  l 001 439eb7~ 249805~
+  l 111 65d8d8~
+  c --0 56f9cd
+  c --f 657f1e 6a89d9
+  c --t 35cc40
+  c -f- 728a24
+  c f-- c3a365
+  c fff cb4583
+  c ttb fd5d92~
+  c ttt bfb3df 33d409
+sgcl/tracked_ptr.h
+  l -00 ea897a 1ce4d8
+  l 000 50de3d 6dd232
+  l 101 1598ce d9b01b 75cf37 6dd232 2fd6da da1cf8
+  c -ff fb907f
+  c bfb c22880 22e617 d88b42
+  c fff c574e0
+sgcl/unordered_map.h
+  c ttb f51bde
+  c ttt ec2526 336c2c
+sgcl/vector.h
+  l 000 8975d2 d3c1eb cdebc9 f314e3 568c40 007e14 e9a256
+  c ttt 89047c 137209 3eed27 df3cff

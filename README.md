@@ -1,5 +1,7 @@
 # SGCL
 
+[![Coverage](tests/coverage/badge.svg)](tests/coverage/README.md)
+
 SGCL (Smart Garbage Collection Library) is a concurrent, non-moving mark-and-sweep garbage collector for C++20.
 Objects are allocated with `make_tracked`, referenced through `tracked_ptr`, and destroyed by a background collector
 thread once nothing reaches them, reference cycles included. A cheap write barrier keeps the collector concurrent
@@ -39,6 +41,16 @@ build/tests/tests && build/tests/static_init_test && build/tests/multi_image/mul
 ```
 
 The `external/googletest` submodule is needed for the tests only.
+
+CI fails a change that leaves more lines or conditions untested than [`tests/coverage/`](tests/coverage/README.md)
+records, over macOS, Linux and Windows together. The tool is NatPy's `tools/coverage_gate.py`, and its rules are in
+[testing.md §11](https://github.com/Guayacan-studio/NatPy/blob/main/docs/04-compiler-internals/testing.md). To run it
+here, with Clang and a checkout of NatPy beside this one:
+
+```bash
+python3 tests/coverage/run.py check     # compare this machine with the baseline
+python3 tests/coverage/run.py update    # record it: a deliberate rise, or less code left untested
+```
 
 ## License
 
