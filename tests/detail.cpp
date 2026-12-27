@@ -67,7 +67,7 @@ TEST(Detail_Test, FreeingManyPagesShortensTheSleep) {
 // Every address inside a slot maps to that slot, for every object size a page can hold: the index is a multiplication
 // by a rounded reciprocal.
 TEST(Detail_Test, SlotIndexForEveryObjectSize) {
-    detail::ChildPointers no_children(true, 8);
+    detail::ChildPointers no_children(false, 8);
     constexpr size_t capacity = config::PageSize - sizeof(void*);
     auto data = std::make_unique<char[]>(config::PageSize);
     std::vector<uint64_t> header(3 * config::PageSize / sizeof(uint64_t));

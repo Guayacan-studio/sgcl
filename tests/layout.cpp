@@ -5,6 +5,7 @@
 //------------------------------------------------------------------------------
 #include "types.h"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -221,7 +222,8 @@ namespace {
         std::optional<tracked_ptr<WrappedCycle>> optional;
         std::variant<long, tracked_ptr<WrappedCycle>> variant;
         std::pair<char, std::optional<tracked_ptr<WrappedCycle>>> pair;
-        sgcl::vector<std::optional<tracked_ptr<WrappedCycle>>> elements;
+        // An element is larger than the header before the first one.
+        sgcl::vector<std::pair<std::array<long, 5>, std::optional<tracked_ptr<WrappedCycle>>>> elements;
     };
 }
 
@@ -235,13 +237,34 @@ TEST(Layout_Tests, CyclesThroughMembersFilledLater) {
         case 0: p->optional = p; EXPECT_TRUE(Access::child(*p->optional)); break;
         case 1: p->variant = p; EXPECT_TRUE(Access::child(std::get<1>(p->variant))); break;
         case 2: p->pair.second = p; EXPECT_TRUE(Access::child(*p->pair.second)); break;
-        default: p->elements[70] = p; EXPECT_TRUE(Access::child(*p->elements[70]));
+        default: p->elements[70].second = p; EXPECT_TRUE(Access::child(*p->elements[70].second));
         }
         settle();
         EXPECT_EQ(WrappedCycle::alive(), 1);
         p.reset();
         EXPECT_TRUE(collect_until([] { return WrappedCycle::alive() == 0; })) << which;
     }
+}
+
+// What only such a member refers to stays alive.
+TEST(Layout_Tests, MembersFilledLaterAreTraced) {
+    {
+        tracked_ptr<WrappedCycle> p = make_tracked<WrappedCycle>();
+        p->elements.resize(100);
+        p->optional = tracked_ptr<WrappedCycle>(make_tracked<WrappedCycle>());
+        p->variant = tracked_ptr<WrappedCycle>(make_tracked<WrappedCycle>());
+        p->pair.second = tracked_ptr<WrappedCycle>(make_tracked<WrappedCycle>());
+        for (int i = 0; i < 100; i += 9) {
+            p->elements[i].second = tracked_ptr<WrappedCycle>(make_tracked<WrappedCycle>());
+        }
+        settle();
+        EXPECT_EQ(WrappedCycle::alive(), 4 + 12);
+        p->elements[9].second.reset();
+        p->variant = 1L;
+        settle();
+        EXPECT_EQ(WrappedCycle::alive(), 4 + 10);
+    }
+    EXPECT_TRUE(collect_until([] { return WrappedCycle::alive() == 0; }));
 }
 
 // Where the collector would not find it, a tracked_ptr is a root of its own.

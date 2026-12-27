@@ -454,3 +454,23 @@ TEST(UnorderedMap_Test, CollidingKeysWithOtherHashes) {
     map.insert_or_assign(3, 4);
     EXPECT_EQ(map.begin()->first, 3);
 }
+
+// SPEC §4.8: with at most three elements for four buckets, keys that are their own hash have a bucket each, in order.
+TEST(UnorderedMap_Test, LoadFactor) {
+    struct Identity {
+        size_t operator()(int k) const noexcept {
+            return size_t(k);
+        }
+    };
+    sgcl::unordered_map<int, int, Identity> map;
+    for (int k = 0; k < 3000; ++k) {
+        map.insert_or_assign(k, k);
+        if (k < 100 || k % 97 == 0) {
+            int next = 0;
+            for (auto& element : map) {
+                ASSERT_EQ(element.first, next++) << "of " << k + 1;
+            }
+            ASSERT_EQ(next, k + 1);
+        }
+    }
+}
