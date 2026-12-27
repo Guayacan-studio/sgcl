@@ -4,4 +4,5 @@
 # figure of: macos-arm64 windows-x64 linux-x64
 # total sgcl: lines 2 of 2483, conditions 1 of 313, unreachable 15, elsewhere 0
 # lines conditions  file
-     2          1  sgcl/tracked_ptr.h
+    12          1  sgcl/state_impl.h
+     4          0  sgcl/tracked_ptr.h
