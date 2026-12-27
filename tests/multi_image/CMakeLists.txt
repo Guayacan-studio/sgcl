@@ -11,6 +11,9 @@ target_link_libraries(mi_b PRIVATE mi_a mi_core)
 # Loaded by multi_image_test at run time from a worker thread, never linked.
 add_library(mi_d SHARED d.cpp)
 set_target_properties(mi_d PROPERTIES OUTPUT_NAME d)
+if(WIN32)
+    set_target_properties(mi_d PROPERTIES PREFIX "")  # MinGW would name it libd.dll
+endif()
 target_include_directories(mi_d PRIVATE ${CMAKE_SOURCE_DIR})
 target_link_libraries(mi_d PRIVATE mi_core)
 

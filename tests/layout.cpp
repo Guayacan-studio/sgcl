@@ -5,6 +5,7 @@
 //------------------------------------------------------------------------------
 #include "types.h"
 
+#include <cstdint>
 #include <functional>
 #include <utility>
 #include <variant>
@@ -19,17 +20,17 @@ namespace {
 TEST(Layout_Tests, FunctionSmallBufferHoldsCellOrForeignData) {
     ASSERT_TRUE(collect_until([] { return Captured::alive() == 0; }));
     {
-        sgcl::vector<std::function<long()>> fs;
+        sgcl::vector<std::function<std::intptr_t()>> fs;
         {
             tracked_ptr<Captured> x = make_tracked<Captured>(42);
-            fs.push_back([x] { return long(x->value); });
+            fs.push_back([x] { return std::intptr_t(x->value); });
         }
-        for (long i = 0; i < 2000; ++i) {
+        for (std::intptr_t i = 0; i < 2000; ++i) {
             if (i % 100 == 0) {
                 tracked_ptr<Captured> y = make_tracked<Captured>(int(i));
-                fs.push_back([y] { return long(y->value); });
+                fs.push_back([y] { return std::intptr_t(y->value); });
             } else {
-                long a = 0x123456789 + i, b = 0x55555;
+                std::intptr_t a = 0x123456789 + i, b = 0x55555;
                 fs.push_back([a, b] { return a + b; });
             }
         }
@@ -38,7 +39,7 @@ TEST(Layout_Tests, FunctionSmallBufferHoldsCellOrForeignData) {
         }
         EXPECT_EQ(Captured::alive(), 21);
         EXPECT_EQ(fs[0](), 42);
-        for (long i = 0; i < 2000; ++i) {
+        for (std::intptr_t i = 0; i < 2000; ++i) {
             ASSERT_EQ(fs[i + 1](), i % 100 == 0 ? i : 0x123456789 + i + 0x55555) << i;
         }
         // Dropping half the elements runs their destructors on this thread; the replaced storages die on the
@@ -56,14 +57,14 @@ namespace {
     using Alternative = Probe<VariantTag>;
 
     struct VariantHolder {
-        std::variant<tracked_ptr<Alternative>, std::pair<long, long>> v;
+        std::variant<tracked_ptr<Alternative>, std::pair<std::intptr_t, std::intptr_t>> v;
 
         explicit VariantHolder(tracked_ptr<Alternative> p)
         : v(std::move(p)) {
         }
 
-        VariantHolder(long a, long b)
-        : v(std::pair<long, long>(a, b)) {
+        VariantHolder(std::intptr_t a, std::intptr_t b)
+        : v(std::pair<std::intptr_t, std::intptr_t>(a, b)) {
         }
     };
 }
@@ -73,7 +74,7 @@ TEST(Layout_Tests, VariantHoldsCellOrForeignData) {
     {
         sgcl::vector<tracked_ptr<VariantHolder>> holders;
         holders.push_back(make_tracked<VariantHolder>(tracked_ptr<Alternative>(make_tracked<Alternative>(-1))));
-        for (long i = 0; i < 2000; ++i) {
+        for (std::intptr_t i = 0; i < 2000; ++i) {
             if (i % 50 == 0) {
                 holders.push_back(make_tracked<VariantHolder>(tracked_ptr<Alternative>(make_tracked<Alternative>(int(i)))));
             } else {
@@ -82,20 +83,20 @@ TEST(Layout_Tests, VariantHoldsCellOrForeignData) {
         }
         // Switching alternatives after construction.
         holders[2]->v = tracked_ptr<Alternative>(make_tracked<Alternative>(-2));
-        holders[1]->v = std::pair<long, long>(7, 8);
+        holders[1]->v = std::pair<std::intptr_t, std::intptr_t>(7, 8);
         for (int i = 0; i < 5; ++i) {
             collector::force_collect(true);
         }
         EXPECT_EQ(Alternative::alive(), 41);
         EXPECT_EQ(std::get<0>(holders[0]->v)->value, -1);
-        EXPECT_EQ(std::get<1>(holders[1]->v), (std::pair<long, long>(7, 8)));
+        EXPECT_EQ(std::get<1>(holders[1]->v), (std::pair<std::intptr_t, std::intptr_t>(7, 8)));
         EXPECT_EQ(std::get<0>(holders[2]->v)->value, -2);
-        for (long i = 2; i < 2000; ++i) {
+        for (std::intptr_t i = 2; i < 2000; ++i) {
             auto& v = holders[i + 1]->v;
             if (i % 50 == 0) {
                 ASSERT_EQ(std::get<0>(v)->value, i) << i;
             } else {
-                ASSERT_EQ(std::get<1>(v), (std::pair<long, long>(0x123456789 + i, 0x55555))) << i;
+                ASSERT_EQ(std::get<1>(v), (std::pair<std::intptr_t, std::intptr_t>(0x123456789 + i, 0x55555))) << i;
             }
         }
         holders.resize(1000);
@@ -111,16 +112,16 @@ TEST(Layout_Tests, ForeignWordPointingIntoAPage) {
     {
         tracked_ptr<Alternative> target = make_tracked<Alternative>(5);
         sgcl::vector<tracked_ptr<VariantHolder>> holders;
-        for (long i = 0; i < 100; ++i) {
+        for (std::intptr_t i = 0; i < 100; ++i) {
             // Interior and exact addresses of a live object, and the address just past it.
-            long address = (long)target.get() + (i % 3) * long(sizeof(int));
+            std::intptr_t address = reinterpret_cast<std::intptr_t>(target.get()) + (i % 3) * std::intptr_t(sizeof(int));
             holders.push_back(make_tracked<VariantHolder>(address, i));
         }
         for (int i = 0; i < 3; ++i) {
             collector::force_collect(true);
         }
         EXPECT_EQ(target->value, 5);
-        for (long i = 0; i < 100; ++i) {
+        for (std::intptr_t i = 0; i < 100; ++i) {
             ASSERT_EQ(std::get<1>(holders[i]->v).second, i);
         }
         target.reset();

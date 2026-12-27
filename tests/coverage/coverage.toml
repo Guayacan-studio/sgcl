@@ -1,0 +1,15 @@
+# What the coverage gate measures. The gate is NatPy's tools/coverage_gate.py, whose documentation is section 11 of
+# docs/04-compiler-internals/testing.md in https://github.com/Guayacan-studio/NatPy
+name = "SGCL"
+check-command = "python3 tests/coverage/run.py check"
+update-command = "python3 tests/coverage/run.py update"
+
+# The platforms whose union is the figure: one job of .github/workflows/ci.yml each.
+[platforms]
+macos-arm64 = "macOS arm64"
+windows-x64 = "Windows x64"
+linux-x64 = "Linux x64"
+
+[[component]]
+name = "sgcl"
+include = ["sgcl/"]

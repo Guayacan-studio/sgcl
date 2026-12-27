@@ -1,0 +1,4 @@
+tests/coverage/uncovered.txt linguist-generated
+tests/coverage/*.txt text eol=lf
+tests/coverage/README.md text eol=lf
+tests/coverage/badge.svg text eol=lf

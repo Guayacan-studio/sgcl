@@ -1,0 +1,21 @@
+# Code left out of the coverage figure, or not judged by its gate. One entry is:
+#
+#   <file>: <reason>: <why no test can run it>
+#       <the exact lines of the source, 1 to 8, indented>
+#
+# Reasons: `invariant` (it runs only if SGCL has a bug, and ends in the failure), `system` (it runs only if the system
+# refuses what no test can make it refuse) and `race` (it needs two threads to meet: it stays in the figure as uncovered
+# and is not judged). The gate rejects an entry whose text is not in the file exactly once, or that a test covers.
+
+sgcl/state_impl.h: race: two threads must register the first page of the same leaf at once
+    if (slot.compare_exchange_strong(leaf, fresh, std::memory_order_acq_rel, std::memory_order_acquire)) {
+
+sgcl/state_impl.h: race: the loser of the same race
+    ::operator delete(fresh);
+    }
+
+sgcl/detail/thread.h: race: two threads must register at once
+    while(!threads_data.compare_exchange_weak(_data->next, _data, std::memory_order_release, std::memory_order_relaxed));
+
+sgcl/detail/page.h: race: the collector must demote the object between the load and the exchange
+    && !state.compare_exchange_weak(current, State::Reachable, std::memory_order_relaxed)) {
