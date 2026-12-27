@@ -160,6 +160,22 @@ TEST_F(FatalDeathTest, ManagedMemoryAbove48Bits) {
     EXPECT_DEATH(detail::process_state().pages.add((void*)(uintptr_t(1) << 50)), "sgcl: fatal: .*48-bit");
 }
 
+#if defined(SGCL_ARCH_X86_64)
+namespace {
+    struct CellEncoding : detail::TrackedPtrBase {
+        static uintptr_t stack_cell_at(uintptr_t address) {
+            return _encode((detail::Pointer*)address, StackFlag);
+        }
+    };
+}
+
+// SPEC §8: the two highest bits of an address carry the storage class.
+TEST_F(FatalDeathTest, CellAddressWithATagBit) {
+    EXPECT_NE(CellEncoding::stack_cell_at(0x1000), 0u);
+    EXPECT_DEATH(CellEncoding::stack_cell_at(uintptr_t(1) << 62), "sgcl: fatal: .*two highest bits");
+}
+#endif
+
 TEST_F(FatalDeathTest, TooManyManagedTypes) {
     EXPECT_DEATH({
         struct OneMore {
