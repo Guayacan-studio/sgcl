@@ -10,6 +10,7 @@
 #include <map>
 #include <mutex>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <string>
 
@@ -40,7 +41,7 @@ namespace {
     constexpr size_t Degree = 4;
     constexpr uint64_t Alive = 0x416c697665212121;
 
-    // Reaches others through members, an optional member and a vector. `Extra` puts nodes of several sizes on
+    // Reaches others through a member, a member that comes and goes, and a vector. `Extra` puts nodes of several sizes on
     // different pages.
     struct Node {
         Node(Fate& f, size_t i)
@@ -49,7 +50,7 @@ namespace {
         }
 
         virtual ~Node() {
-            if (canary != Alive || fate.finalized != 1 || links[0] || links[1]) {
+            if (canary != Alive || fate.finalized != 1 || first || (late && *late)) {
                 ++broken;
             }
             canary = 0;
@@ -59,7 +60,7 @@ namespace {
         void sgcl_finalize() noexcept {
             ++fate.finalized;
             // Whatever a hook can reach is intact, garbage or not.
-            for (size_t i = 0; i < Degree; ++i) {
+            for (size_t i = 0; i < 2 + more.size(); ++i) {
                 auto& next = link(i);
                 if (next && (next->canary != Alive || next->fate.destroyed != 0)) {
                     ++broken;
@@ -68,13 +69,17 @@ namespace {
         }
 
         tracked_ptr<Node>& link(size_t i) noexcept {
-            return i < 2 ? links[i] : more.empty() ? links[i - 2] : more[i - 2];
+            if (i == 1 && !late) {
+                late.emplace();
+            }
+            return i == 0 ? first : i == 1 ? *late : more[i - 2];
         }
 
         Fate& fate;
         const size_t id;
         uint64_t canary = Alive;
-        tracked_ptr<Node> links[2];
+        tracked_ptr<Node> first;
+        std::optional<tracked_ptr<Node>> late;
         sgcl::vector<tracked_ptr<Node>> more;
         inline static std::atomic<int> broken = 0;
     };
@@ -134,6 +139,9 @@ namespace {
                 if (from) {
                     auto l = below(_random, Degree);
                     from->link(l) = to;
+                    if (l == 1 && !to) {
+                        from->late.reset();
+                    }
                     _links[from_id][l] = to_id;
                 }
             } else if (action == 7) {
@@ -285,7 +293,7 @@ TEST(Random_Tests, ChangesDuringCollections) {
 // traced yet to a stack that already is, and back into another member. Only the write barrier tells the collector.
 TEST(Random_Tests, OnlyReferenceMovesDuringTheTrace) {
     struct Holder {
-        tracked_ptr<Node> only;
+        std::optional<tracked_ptr<Node>> only;
     };
     constexpr int Threads = 3;
     constexpr size_t Holders = 256;
@@ -311,7 +319,7 @@ TEST(Random_Tests, OnlyReferenceMovesDuringTheTrace) {
             size_t id = thread * Holders + i;
             holders.push_back(make_tracked<Holder>());
             holders[i]->only = make_tracked<Node>(fates[id], id);
-            holders[i]->only->links[0] = make_tracked<Node>(below_fates[id], id);
+            (*holders[i]->only)->first = make_tracked<Node>(below_fates[id], id);
         }
         std::vector<size_t> order(Holders);
         std::iota(order.begin(), order.end(), size_t(0));
@@ -320,14 +328,15 @@ TEST(Random_Tests, OnlyReferenceMovesDuringTheTrace) {
             tracked_ptr<Node> hand[InHand];
             std::shuffle(order.begin(), order.end(), random);
             for (size_t i = 0; i < InHand; ++i) {
-                hand[i] = std::move(holders[order[i]]->only);
+                hand[i] = std::move(*holders[order[i]]->only);
+                holders[order[i]]->only.reset();
             }
             // Longer than the scan of the stacks, shorter than the trace.
             auto pause = std::chrono::steady_clock::now() + std::chrono::microseconds(below(random, 3000));
             while (std::chrono::steady_clock::now() < pause) {
             }
             for (size_t i = 0; i < InHand; ++i) {
-                auto& below = hand[i]->links[0];
+                auto& below = hand[i]->first;
                 lost += hand[i]->canary != Alive || hand[i]->fate.destroyed != 0 || hand[i]->fate.finalized != 0
                     || !below || below->canary != Alive || below->fate.finalized != 0;
                 holders[order[InHand - 1 - i]]->only = std::move(hand[i]);
@@ -344,6 +353,55 @@ TEST(Random_Tests, OnlyReferenceMovesDuringTheTrace) {
         ASSERT_EQ(below_fates[id].destroyed, 1) << id;
     }
     Node::broken = 0;  // the filler shared a fate
+}
+
+namespace {
+    template<int>
+    struct Late {
+        long id = 0;
+        std::optional<tracked_ptr<Node>> member;
+    };
+
+    // The first object of its type to get the member, whose offset the collector may have read as absent just before.
+    template<int Type>
+    bool keeps_first_late_member(Fate& fate, Random& random) {
+        tracked_ptr<Late<Type>> owner = make_tracked<Late<Type>>();
+        auto pause = [&](long microseconds) {
+            auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(microseconds);
+            while (std::chrono::steady_clock::now() < until) {
+            }
+        };
+        pause(long(below(random, 2000)));
+        owner->member = make_tracked<Node>(fate, 0);
+        pause(long(below(random, 20000)));
+        return (*owner->member)->canary == Alive && fate.finalized == 0;
+    }
+
+    template<int... Types>
+    int count_kept(std::integer_sequence<int, Types...>, Fate* fates, Random& random) {
+        return (0 + ... + int(keeps_first_late_member<Types>(fates[Types], random)));
+    }
+}
+
+// SPEC §4.4: a type's layout grows while the collector runs.
+TEST(Random_Tests, FirstLateMemberDuringCollections) {
+    constexpr int Types = 100;
+    auto fates = std::make_unique<Fate[]>(Types);
+    std::atomic<bool> stop = false;
+    std::thread driver([&] {
+        while (!stop) {
+            collector::force_collect(true);
+        }
+    });
+    Random random(first_seed);
+    EXPECT_EQ(count_kept(std::make_integer_sequence<int, Types>(), fates.get(), random), Types);
+    stop = true;
+    driver.join();
+    ASSERT_TRUE(collector::force_collect(true));
+    for (int type = 0; type < Types; ++type) {
+        EXPECT_EQ(fates[type].destroyed, 1) << type;
+    }
+    EXPECT_EQ(Node::broken, 0);
 }
 
 // Threads hand nodes over to each other through shared slots. The only reference is on the move all the time, between

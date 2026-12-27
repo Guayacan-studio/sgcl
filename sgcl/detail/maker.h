@@ -25,19 +25,14 @@ namespace sgcl::detail {
         template<class... A>
         static void construct(void* p, A&&... a) {
             if constexpr(Info::MayContainTracked) {
-                auto& layout = Info::child_pointers();
-                const bool discover = !layout.final.load(std::memory_order_acquire);
-                _prepare(p, discover);
+                std::memset(p, 0, sizeof(Type));
                 auto& thread = current_thread();
-                auto guard = thread.use_construction({(uintptr_t)p, sizeof(Type), &layout});
+                auto guard = thread.use_construction({(uintptr_t)p, sizeof(Type), &Info::child_pointers()});
                 try {
                     _construct(p, std::forward<A>(a)...);
                 } catch (...) {
                     std::memset(p, 0, sizeof(Type));
                     throw;
-                }
-                if (discover) {
-                    layout.final.store(true, std::memory_order_release);
                 }
             } else {
                 _construct(p, std::forward<A>(a)...);
@@ -56,14 +51,9 @@ namespace sgcl::detail {
             auto& thread = current_thread();
             void* mem = thread.alocator<Type>().alloc();
             if constexpr(Info::MayContainTracked) {
-                auto& layout = Info::child_pointers();
-                const bool discover = !layout.final.load(std::memory_order_acquire);
-                _prepare(mem, discover);
-                auto guard = thread.use_construction({(uintptr_t)mem, sizeof(Type), &layout});
+                std::memset(mem, 0, sizeof(Type));
+                auto guard = thread.use_construction({(uintptr_t)mem, sizeof(Type), &Info::child_pointers()});
                 _construct_and_register(mem, std::forward<A>(a)...);
-                if (discover) {
-                    layout.final.store(true, std::memory_order_release);
-                }
             } else {
                 _construct_and_register(mem, std::forward<A>(a)...);
             }
@@ -71,15 +61,6 @@ namespace sgcl::detail {
         }
 
     private:
-        // Discovery fills the storage with the sentinel word 1; otherwise it is zeroed.
-        static void _prepare(void* p, bool discover) noexcept {
-            if (discover) {
-                std::fill_n((size_t*)p, sizeof(Type) / sizeof(size_t), size_t(1));
-            } else {
-                std::memset(p, 0, sizeof(Type));
-            }
-        }
-
         template<class... A>
         static void _construct(void* p, A&&... a) {
             if constexpr(sizeof...(A)) {
@@ -88,8 +69,8 @@ namespace sgcl::detail {
                 // Zeroed, as std::vector::resize does; such a type holds no tracked_ptr.
                 new(p) Type();
             } else {
-                // Default-initialized: value-initialization would zero the storage first and erase the discovery
-                // sentinel before the members are constructed (SPEC.md §4.4).
+                // Default-initialized: value-initialization would zero the storage again, without atomics, when the
+                // collector may already trace it.
                 new(p) Type;
             }
         }

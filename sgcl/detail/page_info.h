@@ -90,7 +90,7 @@ namespace sgcl::detail {
             if constexpr (std::is_same_v<Type, Pointer>) {
                 return checked_new<ChildPointers>(ChildPointers::CellTag{});
             } else {
-                return checked_new<ChildPointers>(!MayContainTracked<Type>::value, ObjectSize);
+                return checked_new<ChildPointers>(MayContainTracked<Type>::value, ObjectSize);
             }
         }
 

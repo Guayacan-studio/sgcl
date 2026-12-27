@@ -130,10 +130,10 @@ namespace sgcl::detail {
 
     private:
         // A word read at a child offset is traced only when it points into a live page (SPEC.md §4.4): zero is
-        // null, 1 is the discovery sentinel, a tagged value is the ref of a non-child tracked_ptr, and anything
+        // null, a tagged value is the ref of a non-child tracked_ptr, and anything
         // else may be foreign data sharing the offset in type-erased storage.
         bool _is_referent(const void* p) noexcept {
-            return (uintptr_t)p > 1 && _pages.contains(p, _cursor);
+            return p && _pages.contains(p, _cursor);
         }
 
         bool _on_collector_thread() const noexcept {
@@ -359,7 +359,7 @@ namespace sgcl::detail {
                 return;
             }
             // Every element up to capacity: [size, capacity) is zero (SPEC.md §4.8).
-            auto& words = metadata->child_pointers.words();
+            auto& words = metadata->child_pointers.words(_cycle_number);
             if (words.empty()) {
                 return;
             }
@@ -394,7 +394,7 @@ namespace sgcl::detail {
                                 if (is_array) {
                                     _mark_array_childs(ptr);
                                 } else {
-                                    _mark_childs(ptr, metadata->child_pointers.words());
+                                    _mark_childs(ptr, metadata->child_pointers.words(_cycle_number));
                                 }
                                 ++_live_object_count;
                                 if (_share_live_objects) {
@@ -489,7 +489,7 @@ namespace sgcl::detail {
         }
 
         void _clear_array_childs(ArrayBase* array, ArrayMetadata* metadata) noexcept {
-            auto& words = metadata->child_pointers.words();
+            auto& words = metadata->child_pointers.words(_cycle_number);
             if (words.empty()) {
                 return;
             }
@@ -507,7 +507,7 @@ namespace sgcl::detail {
             if (page->metadata->is_array) {
                 _clear_array_childs((ArrayBase*)ptr, ((ArrayBase*)ptr)->metadata.load(std::memory_order_acquire));
             } else {
-                _clear_childs(ptr, page->metadata->child_pointers.words());
+                _clear_childs(ptr, page->metadata->child_pointers.words(_cycle_number));
             }
             page->metadata->destroy(ptr);
         }
@@ -675,6 +675,7 @@ namespace sgcl::detail {
         }
 
         void _cycle(uint64_t target, bool share_live_objects) noexcept {
+            ++_cycle_number;
             _share_live_objects = share_live_objects;
             // SPEC.md §4.6. The epoch opens first: a barrier that the demotion erases synchronizes with it (both are
             // RMWs on the slot state), so the threads, pages and objects registered next include everything that
@@ -782,6 +783,7 @@ namespace sgcl::detail {
         Page* _reachable_pages = {nullptr};
         Page* _unreachable_pages = {nullptr};
         Page* _registered_pages = {nullptr};
+        uint64_t _cycle_number = {0};
         size_t _live_object_count = {0};
         size_t _last_removed = {0};
         bool _share_live_objects = {false};

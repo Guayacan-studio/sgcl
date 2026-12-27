@@ -477,9 +477,8 @@ namespace sgcl::detail {
 
 // Out of line: the slow paths and collector-only code of detail/child_pointers.h, compiled once, in this TU.
 namespace sgcl::detail {
-    ChildPointers::ChildPointers(bool final_layout, size_t object_size) noexcept
-    : final(final_layout)
-    , size(final_layout ? 0 : ((object_size + sizeof(RawPointer) - 1) / sizeof(RawPointer) + WordsPerByte - 1) / WordsPerByte)
+    ChildPointers::ChildPointers(bool may_contain_tracked, size_t object_size) noexcept
+    : size(may_contain_tracked ? ((object_size + sizeof(RawPointer) - 1) / sizeof(RawPointer) + WordsPerByte - 1) / WordsPerByte : 0)
     , map(size ? static_cast<std::atomic<uint8_t>*>(checked_operator_new(size)) : nullptr) {
         for (size_t i = 0; i < size; ++i) {
             new (&map[i]) std::atomic<uint8_t>(0);
@@ -487,8 +486,7 @@ namespace sgcl::detail {
     }
 
     ChildPointers::ChildPointers(CellTag) noexcept
-    : final(true)
-    , size(1)
+    : size(1)
     , map(static_cast<std::atomic<uint8_t>*>(checked_operator_new(1))) {
         new (&map[0]) std::atomic<uint8_t>(1);
     }

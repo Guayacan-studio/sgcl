@@ -167,7 +167,7 @@ namespace {
     };
 }
 
-// SPEC §4.4: what the discovering construction overwrote is not taken for a child, and is an external root instead.
+// SPEC §4.4: a member is a child whatever its constructor kept in its place before.
 TEST(Layout_Tests, MemberBuiltAgainDuringDiscovery) {
     using Access = detail::TrackedPtrAccess;
     ASSERT_TRUE(collect_until([] { return Rebuilt::alive() == 0; }));
@@ -182,7 +182,7 @@ TEST(Layout_Tests, MemberBuiltAgainDuringDiscovery) {
         EXPECT_EQ(Rebuilt::alive(), 4);
         for (int i = 0; i < 2; ++i) {
             EXPECT_TRUE(Access::child(*twice[i]->member));
-            EXPECT_TRUE(Access::external(std::get<1>(over[i]->member)));
+            EXPECT_TRUE(Access::child(std::get<1>(over[i]->member)));
             EXPECT_EQ((*twice[i]->member)->value, i);
             EXPECT_EQ(std::get<1>(over[i]->member)->value, 10 + i);
         }
@@ -210,5 +210,59 @@ TEST(Layout_Tests, CollectionDuringDiscovery) {
         EXPECT_EQ(p->first->value, 1);
         EXPECT_EQ(p->second->value, 2);
     }
+    EXPECT_TRUE(collect_until([] { return Rebuilt::alive() == 0; }));
+}
+
+namespace {
+    struct WrappedTag;
+
+    // Its members share their place with something else, and get their tracked_ptr when it is needed.
+    struct WrappedCycle : Probe<WrappedTag> {
+        std::optional<tracked_ptr<WrappedCycle>> optional;
+        std::variant<long, tracked_ptr<WrappedCycle>> variant;
+        std::pair<char, std::optional<tracked_ptr<WrappedCycle>>> pair;
+        sgcl::vector<std::optional<tracked_ptr<WrappedCycle>>> elements;
+    };
+}
+
+// SPEC §4.3, §4.4: a cycle through such a member is collected like any other, on every standard library.
+TEST(Layout_Tests, CyclesThroughMembersFilledLater) {
+    using Access = detail::TrackedPtrAccess;
+    for (int which = 0; which < 12; ++which) {
+        tracked_ptr<WrappedCycle> p = make_tracked<WrappedCycle>();
+        p->elements.resize(100);
+        switch (which % 4) {
+        case 0: p->optional = p; EXPECT_TRUE(Access::child(*p->optional)); break;
+        case 1: p->variant = p; EXPECT_TRUE(Access::child(std::get<1>(p->variant))); break;
+        case 2: p->pair.second = p; EXPECT_TRUE(Access::child(*p->pair.second)); break;
+        default: p->elements[70] = p; EXPECT_TRUE(Access::child(*p->elements[70]));
+        }
+        settle();
+        EXPECT_EQ(WrappedCycle::alive(), 1);
+        p.reset();
+        EXPECT_TRUE(collect_until([] { return WrappedCycle::alive() == 0; })) << which;
+    }
+}
+
+// Where the collector would not find it, a tracked_ptr is a root of its own.
+TEST(Layout_Tests, ManagedStorageThatIsNotTraced) {
+    using Access = detail::TrackedPtrAccess;
+    struct Buffer {
+        alignas(16) char bytes[32];
+    };
+    ASSERT_TRUE(collect_until([] { return Rebuilt::alive() == 0; }));
+    tracked_ptr<Buffer> buffer = make_tracked<Buffer>();
+    auto inside = new(buffer->bytes) tracked_ptr<Rebuilt>(make_tracked<Rebuilt>(3));
+    EXPECT_TRUE(Access::external(*inside));
+    sgcl::vector<std::optional<tracked_ptr<Rebuilt>>> large;
+    large.resize(10000);
+    large.back() = tracked_ptr<Rebuilt>(make_tracked<Rebuilt>(4));
+    EXPECT_TRUE(Access::external(*large.back()));
+    settle();
+    EXPECT_EQ(Rebuilt::alive(), 2);
+    EXPECT_EQ((*inside)->value, 3);
+    EXPECT_EQ((*large.back())->value, 4);
+    std::destroy_at(inside);
+    large.clear();
     EXPECT_TRUE(collect_until([] { return Rebuilt::alive() == 0; }));
 }

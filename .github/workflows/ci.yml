@@ -166,7 +166,7 @@ jobs:
         id: check
         run: |
           shopt -s nullglob
-          python3 build-natpy/tools/coverage_gate.py --root . check measurements/*/measurement.json --out build-coverage/coverage
+          python3 build-natpy/tools/coverage_gate.py --root . check measurements/measurement.json measurements/*/measurement.json --out build-coverage/coverage
       # The files to commit to tests/coverage/ when a rise is deliberate or less code is left untested.
       - if: ${{ !cancelled() && steps.check.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
