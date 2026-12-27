@@ -1,0 +1,3 @@
+# SPEC.md §4.4: a word at a child offset may hold foreign data, which its owner writes without atomics while the
+# collector reads it and finds that it is no referent. A tracked_ptr's cell is atomic, so this hides nothing about one.
+race:sgcl::detail::Collector::_mark_childs

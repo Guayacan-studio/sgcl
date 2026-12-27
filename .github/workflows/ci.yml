@@ -83,6 +83,64 @@ jobs:
           path: build-coverage/measurement.json
           retention-days: 7
 
+  # Memory errors, undefined behaviour and data races, on more random programs than the other jobs run.
+  sanitizers:
+    name: Sanitizers (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "address, undefined", flags: "-fsanitize=address,undefined -fno-sanitize-recover=undefined" }
+          - { name: "thread", flags: "-fsanitize=thread" }
+    env:
+      SGCL_TEST_ROUNDS: 5
+      ASAN_OPTIONS: detect_stack_use_after_return=1:allocator_may_return_null=1
+      TSAN_OPTIONS: allocator_may_return_null=1:suppressions=${{ github.workspace }}/tests/sanitizers/tsan.supp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Install Clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends clang-19 llvm-19 lld-19 libclang-rt-19-dev ninja-build
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+      - name: Test
+        env:
+          FLAGS: ${{ matrix.flags }}
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=None -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS="-O1 -g $FLAGS"
+          cmake --build build
+          build/tests/tests
+          build/tests/static_init_test
+          build/tests/multi_image/multi_image_test
+
+  # Against the base of the pull request, both built and run on this machine (tests/performance/run.py).
+  performance:
+    name: Performance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends clang-19 llvm-19 lld-19 libclang-rt-19-dev ninja-build
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+      - name: Compare with the base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+        run: python3 tests/performance/run.py compare --base "$BASE"
+      - name: Compare small heaps with large ones
+        if: ${{ !cancelled() }}
+        run: python3 tests/performance/run.py growth
+
   coverage:
     name: Coverage
     needs: test

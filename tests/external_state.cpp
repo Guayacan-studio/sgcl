@@ -18,3 +18,11 @@ namespace {
 
     [[maybe_unused]] auto* const terminate_collector = ::testing::AddGlobalTestEnvironment(new TerminateCollector);
 }
+
+#if defined(__linux__)
+// The process fence of a kernel or a sandbox without membarrier.
+TEST(ProcessFence_Tests, ByPageProtection) {
+    sgcl::detail::mprotect_fence();
+    sgcl::detail::mprotect_fence();
+}
+#endif

@@ -133,7 +133,7 @@ namespace sgcl {
                 return end();
             }
             iterator it(this, _first, _buckets[_first]);
-            _first = it._bucket_index < _buckets.size() ? it._bucket_index : _buckets.size() - 1;
+            _first = it._bucket_index;
             return it;
         }
 

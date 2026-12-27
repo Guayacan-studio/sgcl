@@ -6,14 +6,9 @@
 #pragma once
 
 namespace sgcl::detail {
+    // Two sorted lists, neither empty.
     template<auto Next, class T>
     T* merge(T* left, T* right) {
-        if (!left) {
-            return right;
-        }
-        if (!right) {
-            return left;
-        }
         T* result = nullptr;
         if (left < right) {
             result = left;

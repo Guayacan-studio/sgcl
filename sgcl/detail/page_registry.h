@@ -28,13 +28,13 @@ namespace sgcl::detail {
 
         // Before any object of the page is handed out.
         void add(const void* page) noexcept {
-            auto [leaf, word, bit] = _locate(page, true);
+            auto [leaf, word, bit] = _locate(page);
             leaf[word].fetch_or(bit, std::memory_order_release);
         }
 
         // Collector only, before the page's memory is reused.
         void remove(const void* page) noexcept {
-            auto [leaf, word, bit] = _locate(page, true);
+            auto [leaf, word, bit] = _locate(page);
             leaf[word].fetch_and(~bit, std::memory_order_relaxed);
         }
 
@@ -82,7 +82,7 @@ namespace sgcl::detail {
             uint64_t bit;
         };
 
-        SGCL_API Location _locate(const void* p, bool create) noexcept;
+        SGCL_API Location _locate(const void* p) noexcept;
 
         std::atomic<std::atomic<uint64_t>*> _root[RootSize] = {};
     };

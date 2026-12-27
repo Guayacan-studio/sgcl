@@ -31,6 +31,12 @@ namespace sgcl::detail {
                                           && alignof(Type) >= alignof(RawPointer));
     };
 
+    // `Function`, or null.
+    template<bool Condition, auto Function>
+    inline constexpr decltype(Function) FunctionIf = nullptr;
+    template<auto Function>
+    inline constexpr decltype(Function) FunctionIf<true, Function> = Function;
+
     template<class T>
     struct PageInfo {
         using Type = std::remove_cv_t<T>;
@@ -51,32 +57,16 @@ namespace sgcl::detail {
         static_assert(alignof(std::remove_extent_t<Type>) <= MaxAlign,
                       "managed types are at most 16-byte aligned (SPEC.md §8)");
 
-        static constexpr auto get_destroy_function() -> void(*)(void*) noexcept {
-            if constexpr (!std::is_trivially_destructible_v<Type>) {
-                return &_destroy;
-            } else {
-                return nullptr;
-            }
-        }
-
         // SPEC.md §4.7: a class declaring or inheriting `void SGCL_FINALIZE_HOOK() noexcept`.
-        static constexpr auto get_finalize_function() -> void(*)(void*) noexcept {
-            if constexpr (std::is_class_v<Type> && requires(Type& t) { t.SGCL_FINALIZE_HOOK(); }) {
-                static_assert(noexcept(std::declval<Type&>().SGCL_FINALIZE_HOOK()),
-                              "the finalize hook must be noexcept (SPEC.md §4.7)");
-                return &_finalize;
-            } else {
-                return nullptr;
-            }
-        }
+        static constexpr bool HasFinalizeHook = std::is_class_v<Type> && requires(Type& t) { t.SGCL_FINALIZE_HOOK(); };
 
         // Leaked, like every per-type singleton: the collector reads them until the process exits, which may be
         // after static destruction. Function-local statics, so a construction during static initialization of
         // another translation unit finds them built.
         inline static Metadata& private_metadata() noexcept {
             // Constants, so an unoptimized build emits no function for them.
-            static constexpr auto destroy = get_destroy_function();
-            static constexpr auto finalize = get_finalize_function();
+            static constexpr void (*destroy)(void*) noexcept = FunctionIf<!std::is_trivially_destructible_v<Type>, &_destroy>;
+            static constexpr void (*finalize)(void*) noexcept = FunctionIf<HasFinalizeHook, &_finalize>;
             static auto metadata = checked_new<Metadata>(
                 child_pointers(), destroy, finalize, &Allocator::free, ObjectSize,
                 (unsigned)ObjectCount, std::is_base_of_v<ArrayBase, std::remove_extent_t<Type>>, DataOffset, HeaderSize);
@@ -105,7 +95,11 @@ namespace sgcl::detail {
         }
 
         static void _finalize(void* p) noexcept {
-            ((Type*)p)->SGCL_FINALIZE_HOOK();
+            if constexpr (HasFinalizeHook) {
+                static_assert(noexcept(std::declval<Type&>().SGCL_FINALIZE_HOOK()),
+                              "the finalize hook must be noexcept (SPEC.md §4.7)");
+                ((Type*)p)->SGCL_FINALIZE_HOOK();
+            }
         }
 
         static void _destroy(void* p) noexcept {

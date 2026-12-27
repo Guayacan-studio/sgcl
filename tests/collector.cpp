@@ -6,6 +6,15 @@
 #include "types.h"
 
 #include <algorithm>
+#include <cstring>
+#include <fstream>
+#include <set>
+
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#elif defined(__linux__)
+#include <unistd.h>
+#endif
 
 // SPEC §3.7, §4.10, §5.5.
 
@@ -96,6 +105,9 @@ TEST(Collector_Tests, LiveObjectCountReflectsTheLastCycle) {
         }
         collector::force_collect(true);
         EXPECT_GE(collector::get_live_object_count(), base + 500);
+        EXPECT_LE(collector::get_live_object_count(), base + 510);
+        auto [guard, objects] = collector::get_live_objects();
+        EXPECT_EQ(collector::get_live_object_count(), objects.size());
     }
     settle();
     EXPECT_LE(collector::get_live_object_count(), base + 10);
@@ -215,4 +227,257 @@ TEST(Collector_Tests, ObjectsOutliveTheirThread) {
         std::this_thread::sleep_for(1ms);
     }
     EXPECT_TRUE(collect_until([] { return FromThread::alive() == 0; }));
+}
+
+namespace {
+    // Its destructor makes a reference to another object from a raw pointer, once.
+    struct Rescuer {
+        explicit Rescuer(int i) noexcept
+        : id(i) {
+        }
+
+        ~Rescuer() {
+            ++destroyed;
+            if (!saved) {
+                saved = std::make_unique<tracked_ptr<Rescuer>>(other);
+            }
+        }
+
+        int id;
+        Rescuer* other = nullptr;
+        inline static std::atomic<int> destroyed = 0;
+        inline static std::unique_ptr<tracked_ptr<Rescuer>> saved;
+    };
+}
+
+// SPEC §4.6 step 9: garbage that a destructor of the same sweep refers to again is kept, whole and usable.
+TEST(Collector_Tests, SweepKeepsWhatADestructorRefersTo) {
+    {
+        tracked_ptr<Rescuer> a = make_tracked<Rescuer>(1);
+        tracked_ptr<Rescuer> b = make_tracked<Rescuer>(2);
+        a->other = b.get();
+        b->other = a.get();
+    }
+    ASSERT_TRUE(collect_until([] { return Rescuer::destroyed.load() == 1; }));
+    settle();
+    ASSERT_EQ(Rescuer::destroyed.load(), 1);
+    auto& saved = *Rescuer::saved;
+    EXPECT_TRUE(saved->id == 1 || saved->id == 2);
+    saved.reset();
+    EXPECT_TRUE(collect_until([] { return Rescuer::destroyed.load() == 2; }));
+    Rescuer::saved.reset();
+}
+
+// A vector's storage is a root before its element type is known; the collector must leave it alone.
+TEST(Collector_Tests, StorageWithoutMetadataIsNotTraced) {
+    auto array = detail::ArrayStorage::make(64 * sizeof(long), sizeof(long));
+    auto data = (long*)detail::ArrayMaker<long>::data_of(array);
+    std::fill_n(data, 64, 1L);
+    settle();
+    EXPECT_EQ(array->metadata.load(), nullptr);
+    EXPECT_EQ(std::count(data, data + 64, 1L), 64);
+    array->metadata = &detail::TypeInfo<long>::array_metadata();
+    unique_ptr<long> owner{detail::UniquePtr<long>(data)};
+}
+
+// Allocating or freeing much large storage between two cycles speeds the collector up; nothing is lost on the way.
+TEST(Collector_Tests, BurstOfLargeStorage) {
+    settle();
+    {
+        HeldCollector held;
+        std::vector<std::unique_ptr<sgcl::vector<int>>> many;
+        for (int i = 0; i < 200; ++i) {
+            many.push_back(std::make_unique<sgcl::vector<int>>());
+            many.back()->resize(50000);
+            many.back()->back() = i;
+        }
+        held.release();
+        settle();
+        settle();
+        for (int i = 0; i < 200; ++i) {
+            ASSERT_EQ(many[i]->back(), i);
+        }
+    }
+    settle();
+    settle();
+    EXPECT_LT(collector::get_live_object_count(), 1000u);
+}
+
+// Records are pushed on one list by every new thread, without a lock; a lost one would leave its roots unscanned.
+TEST(Collector_Tests, ThreadRecordsPushedTogether) {
+    for (int round = 0; round < 30; ++round) {
+        // Nothing takes records off the list meanwhile.
+        HeldCollector held;
+        auto& list = detail::process_state().threads_data;
+        auto before = list.load();
+        run_together(8, [](int) {
+            for (int i = 0; i < 40; ++i) {
+                auto record = std::make_unique<detail::Thread>(0, 0);
+                record->retire();
+            }
+        });
+        int pushed = 0;
+        for (auto record = list.load(); record != before; record = record->next) {
+            ++pushed;
+        }
+        ASSERT_EQ(pushed, 8 * 40);
+        held.release();
+        // Each record reserves a shadow stack until the collector drops it.
+        settle();
+    }
+}
+
+// Threads that use SGCL for the first time at the same moment are all registered: what each one roots survives.
+TEST(Collector_Tests, ThreadsRegisterTogether) {
+    ASSERT_TRUE(collect_until([] { return FromThread::alive() == 0; }));
+    for (int round = 0; round < 40; ++round) {
+        std::atomic<int> ready = 0;
+        std::atomic<bool> checked = false;
+        std::atomic<int> intact = 0;
+        std::thread driver([&] {
+            while (ready != 12) {
+                std::this_thread::yield();
+            }
+            collector::force_collect(true);
+            checked = true;
+        });
+        run_together(12, [&](int i) {
+            tracked_ptr<FromThread> own = make_tracked<FromThread>(i);
+            ++ready;
+            while (!checked) {
+                std::this_thread::yield();
+            }
+            intact += own->value == i;
+        });
+        driver.join();
+        ASSERT_EQ(intact.load(), 12);
+    }
+    EXPECT_TRUE(collect_until([] { return FromThread::alive() == 0; }));
+}
+
+// Two snapshots asked for before the same cycle: each caller gets a full list, one after the other.
+TEST(Collector_Tests, SnapshotsRequestedTogether) {
+    tracked_ptr<Listed> held_object = make_tracked<Listed>(6);
+    void* address = held_object.get();
+    run_with_timeout([address] {
+        HeldCollector held;
+        std::atomic<int> inside = 0;
+        std::atomic<int> complete = 0;
+        std::atomic<bool> overlapped = false;
+        auto snapshot = [&] {
+            auto [guard, objects] = collector::get_live_objects();
+            overlapped = overlapped || inside.fetch_add(1) != 0;
+            std::this_thread::sleep_for(50ms);
+            complete += guard && std::count(objects.begin(), objects.end(), address) == 1;
+            --inside;
+        };
+        std::thread first(snapshot);
+        std::thread second(snapshot);
+        std::this_thread::sleep_for(100ms);
+        held.release();
+        first.join();
+        second.join();
+        EXPECT_FALSE(overlapped);
+        EXPECT_EQ(complete, 2);
+    }, 30s, "two snapshots");
+}
+
+namespace {
+    struct FifteenPerPage {
+        char data[4096];
+    };
+    static_assert(detail::TypeInfo<FifteenPerPage>::ObjectCount == 15);
+}
+
+// A page can be on offer to other threads while the free slots of an earlier refill still are in one thread's pool:
+// those are not handed out twice.
+TEST(Collector_Tests, SlotsInAPoolBelongToItsThread) {
+    using Object = tracked_ptr<FifteenPerPage>;
+    sgcl::vector<Object> page;
+    for (int i = 0; i < 15; ++i) {
+        page.push_back(make_tracked<FifteenPerPage>());
+    }
+    // More than half free: this thread refills its pool from the page, and uses one slot.
+    for (int i = 0; i < 8; ++i) {
+        page[i].reset();
+    }
+    settle();
+    page[0] = make_tracked<FifteenPerPage>();
+    // Everything in the page dies: free again, but for the slots in the pool.
+    page.clear();
+    settle();
+    sgcl::vector<Object> own;
+    sgcl::vector<Object> others;
+    std::thread([&] {
+        for (int i = 0; i < 30; ++i) {
+            others.push_back(make_tracked<FifteenPerPage>());
+        }
+    }).join();
+    for (int i = 0; i < 30; ++i) {
+        own.push_back(make_tracked<FifteenPerPage>());
+    }
+    std::set<void*> addresses;
+    for (auto& object : own) {
+        addresses.insert(object.get());
+    }
+    for (auto& object : others) {
+        addresses.insert(object.get());
+    }
+    EXPECT_EQ(addresses.size(), own.size() + others.size());
+}
+
+namespace {
+    struct ReturnedBytes {
+        char data[8000];
+    };
+
+    // The physical memory this process takes, or 0 where the test does not know how to ask.
+    size_t resident_bytes() {
+#if defined(SGCL_TEST_ASAN) || defined(SGCL_TEST_TSAN)
+        return 0;  // a sanitizer keeps freed memory
+#elif defined(__linux__)
+        std::ifstream statm("/proc/self/statm");
+        size_t total = 0, resident = 0;
+        statm >> total >> resident;
+        return resident * size_t(sysconf(_SC_PAGESIZE));
+#elif defined(__APPLE__)
+        // Without what malloc has given back and the system has not taken yet.
+        task_vm_info info;
+        mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+        auto rc = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count);
+        return rc == KERN_SUCCESS ? info.phys_footprint : 0;
+#else
+        return 0;
+#endif
+    }
+}
+
+// SPEC §4.6 step 10: pages that become free leave the registry and go back to the system.
+TEST(Collector_Tests, FreePagesAreReturned) {
+    settle();
+    const size_t before = resident_bytes();
+    std::vector<uintptr_t> pages;
+    for (int round = 0; round < 12; ++round) {
+        pages.clear();
+        sgcl::vector<tracked_ptr<ReturnedBytes>> objects;
+        for (int i = 0; i < 8000; ++i) {
+            tracked_ptr<ReturnedBytes> object = make_tracked<ReturnedBytes>();
+            std::memset(object->data, round + 1, sizeof(object->data));
+            pages.push_back((uintptr_t)object.get());
+            objects.push_back(object);
+        }
+        ASSERT_TRUE(detail::process_state().pages.contains((void*)pages.back()));
+        objects = {};
+        settle();
+        settle();
+    }
+    long registered = std::count_if(pages.begin(), pages.end(), [](uintptr_t p) {
+        return detail::process_state().pages.contains((void*)p);
+    });
+    EXPECT_LT(registered, 100);
+    if (before) {
+        // One round takes 64 MB, and all of them 768. A cycle waits for the threads that freed the pages of the last.
+        EXPECT_TRUE(collect_until([&] { return resident_bytes() < before + (size_t(200) << 20); }, 50))
+            << before << " bytes before, " << resident_bytes() << " after";
+    }
 }

@@ -7,15 +7,27 @@
 # refuses what no test can make it refuse) and `race` (it needs two threads to meet: it stays in the figure as uncovered
 # and is not judged). The gate rejects an entry whose text is not in the file exactly once, or that a test covers.
 
-sgcl/state_impl.h: race: two threads must register the first page of the same leaf at once
-    if (slot.compare_exchange_strong(leaf, fresh, std::memory_order_acq_rel, std::memory_order_acquire)) {
-
-sgcl/state_impl.h: race: the loser of the same race
-    ::operator delete(fresh);
+sgcl/state_impl.h: system: no test can make the kernel refuse the list of the process's threads
+    if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) {
+    fatal("task_threads failed");
     }
 
-sgcl/detail/thread.h: race: two threads must register at once
-    while(!threads_data.compare_exchange_weak(_data->next, _data, std::memory_order_release, std::memory_order_relaxed));
+sgcl/state_impl.h: system: only an exhausted address space refuses one page
+    if (p == MAP_FAILED) {
+    fatal("mmap failed");
+    }
 
-sgcl/detail/page.h: race: the collector must demote the object between the load and the exchange
-    && !state.compare_exchange_weak(current, State::Reachable, std::memory_order_relaxed)) {
+sgcl/state_impl.h: system: every kernel CI runs has membarrier; tests/external_state.cpp calls what replaces it
+    if (!expedited || syscall(__NR_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0, 0) != 0) {
+    mprotect_fence();
+    }
+
+sgcl/state_impl.h: system: the address of a local variable is always mapped
+    if (!VirtualQuery(&region, &region, sizeof(region))) {
+    return {0, 0};
+    }
+
+sgcl/state_impl.h: system: glibc always finds the stack of a running thread
+    if (pthread_getattr_np(pthread_self(), &attr) != 0) {
+    return {0, 0};
+    }

@@ -25,16 +25,8 @@ namespace sgcl::detail {
             return _position == _size;
         }
 
-        bool is_full() const noexcept {
-            return _position == 0;
-        }
-
         void* alloc() noexcept {
             return _indexes[_position++];
-        }
-
-        void free(void* p) noexcept {
-            _indexes[--_position] = p;
         }
 
         void** indexes() const noexcept {

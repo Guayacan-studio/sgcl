@@ -417,8 +417,8 @@ exit and no static destructor stops the collector.
   cycling until a cycle reclaims nothing, for at most 5 cycles, and starts none later than 1 s after the request, so
   threads that keep allocating cannot hold it for long. Objects still reachable then, or not reached by those cycles,
   are never finalized or destroyed. After termination, allocation keeps working and nothing is collected; the
-  collector cannot be restarted. Called before the collector exists, `terminate()` only sets the flag, and the
-  collector created later never starts.
+  collector cannot be restarted. Called before any other use of SGCL, `terminate()` leaves a
+  collector that never starts.
 
 ## 5. Behaviour per situation
 

@@ -35,8 +35,6 @@ namespace sgcl::detail {
         std::atomic<size_t> alloc_size = {0};
         std::atomic<size_t> last_alloc_count = {0};
         std::atomic<size_t> last_alloc_size = {0};
-        std::atomic<size_t> free_count = {0};
-        std::atomic<size_t> free_size = {0};
     };
 
     SGCL_API ProcessState& SGCL_STATE_SYMBOL(process_state)() noexcept;
