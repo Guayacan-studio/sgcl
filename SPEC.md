@@ -540,7 +540,7 @@ Each handoff between a mutator and the collector is a release store paired with 
 | new thread record pushed (CAS) | thread-list head load |
 | thread record `is_deleted` | `is_deleted` before dropping the record |
 | child offset recorded, before the first store to that cell | the type's map, read after the process fence |
-| array header written, then slot state `UniqueLock` | slot states read, then a fence before tracing |
+| array header written, then slot state `UniqueLock`; the handover to `Reachable` | slot states read, then a fence before tracing |
 | array `metadata` after the elements are zeroed | `metadata` before tracing the elements |
 | a child cell's initial null (a relaxed atomic store: the storage may already be traced, and null needs no ordering) | child-field loads while tracing |
 | page registry bit set (release) after the page header word | registry lookup (acquire) before reading the header |

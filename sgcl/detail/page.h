@@ -118,7 +118,8 @@ namespace sgcl::detail {
         // A unique_ptr gives its object to a tracked_ptr: UniqueLock -> Reachable.
         static void hand_over(const void* p) noexcept {
             auto page = Page::page_of(p);
-            page->states()[page->index_of(p)].store(State::Reachable, std::memory_order_relaxed);
+            // release: whoever reads this state sees what the previous one published, an array's header too.
+            page->states()[page->index_of(p)].store(State::Reachable, std::memory_order_release);
             page->state_updated.store(true, std::memory_order_release);
         }
 

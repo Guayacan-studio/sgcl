@@ -416,6 +416,13 @@ namespace sgcl::detail {
             }
         }
 
+        // The order of a load that an acquire fence follows, in _mark_reachable. ThreadSanitizer does not know fences.
+#if defined(SGCL_THREAD_SANITIZER)
+        static constexpr auto FencedLoad = std::memory_order_acquire;
+#else
+        static constexpr auto FencedLoad = std::memory_order_relaxed;
+#endif
+
         // Grays the registered, unmarked slots of `page` whose state is protected; whether others remain. Runs only
         // between fixpoints of _mark_reachable, when no page is on the reachable list yet.
         bool _mark_protected(Page* page) noexcept {
@@ -430,7 +437,7 @@ namespace sgcl::detail {
                 auto offset = i * Page::FlagBitCount;
                 while(unmarked) {
                     auto countr_zero = std::countr_zero(unmarked);
-                    auto state = states[offset + countr_zero].load(std::memory_order_relaxed);
+                    auto state = states[offset + countr_zero].load(FencedLoad);
                     if (state & State::ReachableMask) {
                         flag.reachable |= Page::Flag(1) << countr_zero;
                         reachable_page = true;

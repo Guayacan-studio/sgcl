@@ -39,6 +39,14 @@
 #include <chrono>
 #include <cstddef>
 
+#if defined(__SANITIZE_THREAD__)
+#define SGCL_THREAD_SANITIZER
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define SGCL_THREAD_SANITIZER
+#endif
+#endif
+
 namespace sgcl::config {
     inline constexpr auto   LongSleepTime = std::chrono::seconds(30);
     inline constexpr auto   ShortSleepTime = std::chrono::seconds(3);
