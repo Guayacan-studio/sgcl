@@ -5,6 +5,8 @@
 //------------------------------------------------------------------------------
 #include "types.h"
 
+#include <algorithm>
+#include <string>
 #include <vector>
 
 namespace {
@@ -386,4 +388,117 @@ TEST_F(Vector_Test, VectorInsideManagedObject) {
         EXPECT_EQ(owner->items[99]->value, 99);
     }
     EXPECT_TRUE(collect_until([] { return ElementReferent::alive() == 0; }));
+}
+
+TEST_F(Vector_Test, ConstReverseIteration) {
+    const sgcl::vector<int> v{1, 2, 3};
+    EXPECT_EQ(std::vector<int>(v.rbegin(), v.rend()), (std::vector<int>{3, 2, 1}));
+    EXPECT_EQ(std::vector<int>(v.crbegin(), v.crend()), (std::vector<int>{3, 2, 1}));
+}
+
+TEST_F(Vector_Test, EmplaceAnywhere) {
+    sgcl::vector<std::string> v;
+    EXPECT_EQ(*v.emplace(v.cbegin(), 2, 'b'), "bb");
+    EXPECT_EQ(*v.emplace(v.cend(), 2, 'd'), "dd");
+    EXPECT_EQ(*v.emplace(v.cbegin() + 1, 2, 'c'), "cc");
+    EXPECT_EQ(*v.emplace(v.cbegin(), 2, 'a'), "aa");
+    EXPECT_EQ(std::vector<std::string>(v.begin(), v.end()), (std::vector<std::string>{"aa", "bb", "cc", "dd"}));
+}
+
+TEST_F(Vector_Test, SelfAssignment) {
+    sgcl::vector<int> v{1, 2, 3};
+    auto& same = v;
+    v = same;
+    v = std::move(same);
+    EXPECT_EQ(std::vector<int>(v.begin(), v.end()), (std::vector<int>{1, 2, 3}));
+}
+
+// More elements than the vector has, at every position, with and without room for them.
+TEST_F(Vector_Test, InsertLongRange) {
+    const std::vector<int> range{10, 11, 12, 13, 14, 15, 16};
+    for (size_t size = 0; size < 10; ++size) {
+        for (size_t at = 0; at <= size; ++at) {
+            for (size_t room : {size_t(0), size_t(64)}) {
+                std::vector<int> expected;
+                sgcl::vector<Int> v;
+                v.reserve(room);
+                for (size_t i = 0; i < size; ++i) {
+                    v.push_back(int(i));
+                    expected.push_back(int(i));
+                }
+                auto it = v.insert(v.cbegin() + at, range.begin(), range.end());
+                expected.insert(expected.begin() + at, range.begin(), range.end());
+                ASSERT_EQ(size_t(it - v.begin()), at);
+                ASSERT_EQ(std::vector<int>(v.begin(), v.end()), expected) << size << " " << at << " " << room;
+            }
+        }
+    }
+}
+
+TEST_F(Vector_Test, ResizeWithValue) {
+    sgcl::vector<int> v{1, 2, 3};
+    v.resize(5, v[2]);
+    EXPECT_EQ(std::vector<int>(v.begin(), v.end()), (std::vector<int>{1, 2, 3, 3, 3}));
+    v.resize(2, 9);
+    EXPECT_EQ(std::vector<int>(v.begin(), v.end()), (std::vector<int>{1, 2}));
+}
+
+namespace {
+    // Leaves a word that is no pointer beside a tracked_ptr.
+    struct Marked {
+        explicit Marked(int v = 0)
+        : value(v) {
+            if (v < 0) {
+                throw Boom();
+            }
+        }
+
+        long mark = -1;
+        tracked_ptr<Marked> next;
+        int value;
+    };
+
+    // Whether the storage of the elements that do not exist is zero (SPEC §4.8), as the collector relies on.
+    template<class T>
+    bool rest_is_zero(const sgcl::vector<T>& v) {
+        auto first = (const char*)(v.data() + v.size());
+        return std::all_of(first, (const char*)(v.data() + v.capacity()), [](char c) { return c == 0; });
+    }
+}
+
+TEST_F(Vector_Test, StorageWithoutElementsIsZero) {
+    for (int round = 0; round < 200; ++round) {
+        // Also in storage used before.
+        sgcl::vector<Marked> v;
+        v.reserve(20 + round % 5 * 30);
+        ASSERT_TRUE(rest_is_zero(v)) << round;
+        for (int i = 0; i < 20; ++i) {
+            v.emplace_back(i);
+        }
+        EXPECT_THROW(v.emplace_back(-1), Boom);
+        ASSERT_TRUE(rest_is_zero(v));
+        v.pop_back();
+        ASSERT_TRUE(rest_is_zero(v));
+        v.erase(v.cbegin() + 3, v.cbegin() + 6);
+        ASSERT_TRUE(rest_is_zero(v));
+        v.resize(5);
+        ASSERT_TRUE(rest_is_zero(v));
+        v.clear();
+        ASSERT_TRUE(rest_is_zero(v));
+        v.resize(7);
+        if (round % 50 == 0) {
+            settle();
+        }
+    }
+}
+
+TEST_F(Vector_Test, GrowthIsGeometric) {
+    sgcl::vector<int> v;
+    int moves = 0;
+    for (int i = 0; i < 100000; ++i) {
+        auto before = v.data();
+        v.push_back(i);
+        moves += v.data() != before;
+    }
+    EXPECT_LT(moves, 40);
 }

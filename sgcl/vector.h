@@ -127,10 +127,6 @@ namespace sgcl {
             return _data ? _header()->capacity : 0;
         }
 
-        static constexpr size_t max_size() noexcept {
-            return Storage::max_capacity();
-        }
-
         // Strong guarantee.
         void reserve(size_t n) {
             if (n > capacity()) {
@@ -265,9 +261,9 @@ namespace sgcl {
         }
 
         size_t _grown_capacity(size_t needed) const noexcept {
+            // Does not overflow: `c` elements fit in the address space.
             auto c = capacity();
-            auto grown = c <= max_size() / 2 ? std::max(c + c / 2, c + 1) : max_size();
-            return std::max(grown, needed);
+            return std::max(c + c / 2, needed);
         }
 
         // Fresh storage of `n` elements, as a root until it is installed.

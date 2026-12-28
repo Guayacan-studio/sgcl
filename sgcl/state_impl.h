@@ -46,6 +46,7 @@ namespace sgcl::detail {
         }
         return {(uintptr_t)region.AllocationBase, (uintptr_t)((NT_TIB*)NtCurrentTeb())->StackBase};
 #elif defined(__APPLE__)
+        // The address is the stack's high end.
         auto high = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
         return {high - pthread_get_stacksize_np(pthread_self()), high};
 #else
@@ -55,9 +56,9 @@ namespace sgcl::detail {
         }
         void* addr = nullptr;
         size_t size = 0;
-        int rc = pthread_attr_getstack(&attr, &addr, &size);
+        pthread_attr_getstack(&attr, &addr, &size);
         pthread_attr_destroy(&attr);
-        return rc == 0 ? std::pair<uintptr_t, uintptr_t>{(uintptr_t)addr, (uintptr_t)addr + size} : std::pair<uintptr_t, uintptr_t>{0, 0};
+        return {(uintptr_t)addr, (uintptr_t)addr + size};
 #endif
     }
 
@@ -99,6 +100,7 @@ namespace sgcl::detail {
         }
         vm_deallocate(mach_task_self(), (vm_address_t)threads, count * sizeof(thread_act_t));
 #elif defined(__linux__)
+        // A kernel before 4.14 or a sandbox may refuse it.
         static const bool expedited =
             syscall(__NR_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED, 0, 0) == 0;
         if (!expedited || syscall(__NR_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0, 0) != 0) {
@@ -270,20 +272,16 @@ namespace sgcl::detail {
             buffered = pages_buffer.head;
             pages_buffer.head = nullptr;
         }
-        if (pages) {
-            auto last = pages;
-            while(last->next_empty) {
-                last = last->next_empty;
-            }
-            last->next_empty = buffered;
-        } else {
-            pages = buffered;
+        auto last = pages;
+        while(last->next_empty) {
+            last = last->next_empty;
         }
+        last->next_empty = buffered;
         Page* empty_pages = nullptr;
         _remove_empty(pages, empty_pages);
         pages = merge_sort<&Page::next_empty>(pages);
         if (pages) {
-            auto last = pages;
+            last = pages;
             while(last->next_empty) {
                 last = last->next_empty;
             }
@@ -377,7 +375,7 @@ namespace sgcl::detail {
         Block* blocks = _remove_empty(pages);
         _release_empty(blocks);
         _push(merge_sort<&DataPage::next>(pages));
-        if (free_count && !destructor) {
+        if (!destructor) {
             MemoryCounters::update_free(free_count, config::PageSize * free_count);
             if (free_count * 4 > MemoryCounters::last_alloc_count() + 64) {
                 force_short_sleep();
@@ -454,14 +452,14 @@ namespace sgcl::detail {
 
 // Out of line: the slow paths and collector-only code of detail/page_registry.h, compiled once, in this TU.
 namespace sgcl::detail {
-    PageRegistry::Location PageRegistry::_locate(const void* p, bool create) noexcept {
+    PageRegistry::Location PageRegistry::_locate(const void* p) noexcept {
         auto page = (uintptr_t)p >> PageBits;
         if (page >> (AddressBits - PageBits)) {
             fatal("managed memory above the 48-bit address space");
         }
         auto& slot = _root[page >> LeafBits];
         auto leaf = slot.load(std::memory_order_acquire);
-        if (!leaf && create) {
+        if (!leaf) {
             auto fresh = (std::atomic<uint64_t>*)checked_operator_new(sizeof(std::atomic<uint64_t>) * LeafWords);
             for (size_t i = 0; i < LeafWords; ++i) {
                 new (&fresh[i]) std::atomic<uint64_t>(0);
@@ -479,9 +477,8 @@ namespace sgcl::detail {
 
 // Out of line: the slow paths and collector-only code of detail/child_pointers.h, compiled once, in this TU.
 namespace sgcl::detail {
-    ChildPointers::ChildPointers(bool final_layout, size_t object_size) noexcept
-    : final(final_layout)
-    , size(final_layout ? 0 : ((object_size + sizeof(RawPointer) - 1) / sizeof(RawPointer) + WordsPerByte - 1) / WordsPerByte)
+    ChildPointers::ChildPointers(bool may_contain_tracked, size_t object_size) noexcept
+    : size(may_contain_tracked ? ((object_size + sizeof(RawPointer) - 1) / sizeof(RawPointer) + WordsPerByte - 1) / WordsPerByte : 0)
     , map(size ? static_cast<std::atomic<uint8_t>*>(checked_operator_new(size)) : nullptr) {
         for (size_t i = 0; i < size; ++i) {
             new (&map[i]) std::atomic<uint8_t>(0);
@@ -489,8 +486,7 @@ namespace sgcl::detail {
     }
 
     ChildPointers::ChildPointers(CellTag) noexcept
-    : final(true)
-    , size(1)
+    : size(1)
     , map(static_cast<std::atomic<uint8_t>*>(checked_operator_new(1))) {
         new (&map[0]) std::atomic<uint8_t>(1);
     }

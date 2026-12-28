@@ -57,7 +57,7 @@ namespace sgcl::detail {
 
         SGCL_API static void _free(Page* pages) noexcept;
 
-        // Collector only: merges `pages` into the buffer, frees the ones that became entirely free.
+        // Collector only: merges `pages` (at least one) into the buffer, frees the ones that became entirely free.
         SGCL_API static void _free(Page* pages, PageBuffer& pages_buffer) noexcept;
     };
 }

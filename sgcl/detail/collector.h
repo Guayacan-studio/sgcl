@@ -86,7 +86,7 @@ namespace sgcl::detail {
             _snapshot_busy = true;
             auto target = _request_locked(true);
             _cv_done.wait(lock, [&] { return _completed >= target || _stopped; });
-            if (_completed >= target && _paused) {
+            if (_completed >= target) {
                 objects.swap(_live_objects);
                 _pause_owner.store(std::this_thread::get_id(), std::memory_order_relaxed);
                 return {PauseGuard(this), std::move(objects)};
@@ -101,12 +101,9 @@ namespace sgcl::detail {
         }
 
         static void terminate() noexcept {
-            if (created()) {
-                collector_instance()._terminate();
-            } else {
-                // Nothing to stop yet; a collector created later never starts (SPEC.md §4.10).
-                process_state().collector_terminating.store(true, std::memory_order_release);
-            }
+            // First, so a collector that is created from here on, by this call too, never starts (SPEC.md §4.10).
+            process_state().collector_terminating.store(true, std::memory_order_release);
+            collector_instance()._terminate();
         }
 
         static bool terminated() noexcept {
@@ -125,16 +122,18 @@ namespace sgcl::detail {
         static void delete_unique(const void* p) noexcept {
             auto page = Page::page_of(p);
             auto ptr = Page::base_address_of(p);
-            _destroy(page, ptr);
+            if (_has_destructor(page, ptr)) {
+                page->metadata->destroy(ptr);
+            }
             Page::set_state<State::Destroyed>(p);
         }
 
     private:
         // A word read at a child offset is traced only when it points into a live page (SPEC.md §4.4): zero is
-        // null, 1 is the discovery sentinel, a tagged value is the ref of a non-child tracked_ptr, and anything
+        // null, a tagged value is the ref of a non-child tracked_ptr, and anything
         // else may be foreign data sharing the offset in type-erased storage.
         bool _is_referent(const void* p) noexcept {
-            return (uintptr_t)p > 1 && _pages.contains(p, _cursor);
+            return p && _pages.contains(p, _cursor);
         }
 
         bool _on_collector_thread() const noexcept {
@@ -249,7 +248,7 @@ namespace sgcl::detail {
 
         void _register_objects() noexcept {
             for (auto page = _registered_pages; page; page = page->next_registered) {
-                if (!page->is_used || !page->object_created.exchange(false, std::memory_order_acquire)) {
+                if (!page->object_created.exchange(false, std::memory_order_acquire)) {
                     continue;
                 }
                 auto states = page->states();
@@ -355,11 +354,15 @@ namespace sgcl::detail {
         void _mark_array_childs(void* ptr) noexcept {
             auto array = (ArrayBase*)ptr;
             auto metadata = array->metadata.load(std::memory_order_acquire);
-            if (!metadata || !metadata->child_pointers.size) {
+            // Null until ArrayMaker::make has zeroed the elements.
+            if (!metadata) {
                 return;
             }
             // Every element up to capacity: [size, capacity) is zero (SPEC.md §4.8).
-            auto& words = metadata->child_pointers.words();
+            auto& words = metadata->child_pointers.words(_cycle_number);
+            if (words.empty()) {
+                return;
+            }
             auto data = (uintptr_t)array + ArrayDataOffset;
             for (size_t i = 0; i < array->capacity; ++i, data += metadata->object_size) {
                 _mark_childs((void*)data, words);
@@ -391,7 +394,7 @@ namespace sgcl::detail {
                                 if (is_array) {
                                     _mark_array_childs(ptr);
                                 } else {
-                                    _mark_childs(ptr, metadata->child_pointers.words());
+                                    _mark_childs(ptr, metadata->child_pointers.words(_cycle_number));
                                 }
                                 ++_live_object_count;
                                 if (_share_live_objects) {
@@ -413,53 +416,72 @@ namespace sgcl::detail {
             }
         }
 
-        // Grays registered, unmarked slots whose state is protected. With All, every registered page is scanned
-        // and pages keeping unmarked, unprotected slots go on the unreachable list; otherwise only unreachable
-        // pages that saw a state change.
-        template<bool All>
-        void _mark_updated() noexcept {
-            auto page = All ? _registered_pages : _unreachable_pages;
-            while(page) {
-                bool reachable_page = false;
-                [[maybe_unused]] bool unreachable_page = false;
-                // Always acquire: it orders the state reads below after a mutator's barrier.
-                auto state_updated = page->state_updated.load(std::memory_order_acquire);
-                if (All || state_updated) {
-                    auto states = page->states();
-                    auto flags = page->flags();
-                    auto count = page->flags_count();
-                    for (unsigned i = 0; i < count; ++i) {
-                        auto& flag = flags[i];
-                        auto unreachable = flag.registered & ~flag.marked;
-                        auto offset = i * Page::FlagBitCount;
-                        while(unreachable) {
-                            auto countr_zero = std::countr_zero(unreachable);
-                            auto state = states[offset + countr_zero].load(std::memory_order_relaxed);
-                            if (state & State::ReachableMask) {
-                                flag.reachable |= Page::Flag(1) << countr_zero;
-                                reachable_page = true;
-                            } else if constexpr(All) {
-                                unreachable_page = true;
-                            }
-                            unreachable &= unreachable - 1;
-                        }
+        // The order of a load that an acquire fence follows, in _mark_reachable. ThreadSanitizer does not know fences.
+#if defined(SGCL_THREAD_SANITIZER)
+        static constexpr auto FencedLoad = std::memory_order_acquire;
+#else
+        static constexpr auto FencedLoad = std::memory_order_relaxed;
+#endif
+
+        // Grays the registered, unmarked slots of `page` whose state is protected; whether others remain. Runs only
+        // between fixpoints of _mark_reachable, when no page is on the reachable list yet.
+        bool _mark_protected(Page* page) noexcept {
+            bool reachable_page = false;
+            bool unreachable_page = false;
+            auto states = page->states();
+            auto flags = page->flags();
+            auto count = page->flags_count();
+            for (unsigned i = 0; i < count; ++i) {
+                auto& flag = flags[i];
+                auto unmarked = flag.registered & ~flag.marked;
+                auto offset = i * Page::FlagBitCount;
+                while(unmarked) {
+                    auto countr_zero = std::countr_zero(unmarked);
+                    auto state = states[offset + countr_zero].load(FencedLoad);
+                    if (state & State::ReachableMask) {
+                        flag.reachable |= Page::Flag(1) << countr_zero;
+                        reachable_page = true;
+                    } else {
+                        unreachable_page = true;
                     }
+                    unmarked &= unmarked - 1;
                 }
-                if (reachable_page && !page->reachable) {
-                    page->reachable = true;
-                    page->next_reachable = _reachable_pages;
-                    _reachable_pages = page;
+            }
+            if (reachable_page) {
+                page->reachable = true;
+                page->next_reachable = _reachable_pages;
+                _reachable_pages = page;
+            }
+            return unreachable_page;
+        }
+
+        // The one scan of every registered page; the pages keeping unmarked, unprotected slots are the unreachable
+        // ones, which alone are scanned again.
+        void _mark_all_protected() noexcept {
+            for (auto page = _registered_pages; page; page = page->next_registered) {
+                // acquire: orders the state reads after a mutator's barrier.
+                (void)page->state_updated.load(std::memory_order_acquire);
+                if (_mark_protected(page)) {
+                    page->next_unreachable = _unreachable_pages;
+                    _unreachable_pages = page;
                 }
-                if constexpr(All) {
-                    if (unreachable_page && !page->unreachable) {
-                        page->unreachable = true;
-                        page->next_unreachable = _unreachable_pages;
-                        _unreachable_pages = page;
-                    }
-                    page = page->next_registered;
-                } else {
-                    page = page->next_unreachable;
+            }
+        }
+
+        // Scans the unreachable pages where a barrier ran during this cycle.
+        void _mark_newly_protected() noexcept {
+            for (auto page = _unreachable_pages; page; page = page->next_unreachable) {
+                if (page->state_updated.load(std::memory_order_acquire)) {
+                    _mark_protected(page);
                 }
+            }
+        }
+
+        // To a fixpoint: everything the gray slots reach, and what barriers protect meanwhile.
+        void _mark_to_fixpoint() noexcept {
+            while (_reachable_pages) {
+                _mark_reachable();
+                _mark_newly_protected();
             }
         }
 
@@ -474,10 +496,10 @@ namespace sgcl::detail {
         }
 
         void _clear_array_childs(ArrayBase* array, ArrayMetadata* metadata) noexcept {
-            if (!metadata->child_pointers.size) {
+            auto& words = metadata->child_pointers.words(_cycle_number);
+            if (words.empty()) {
                 return;
             }
-            auto& words = metadata->child_pointers.words();
             auto data = (uintptr_t)array + ArrayDataOffset;
             for (size_t i = 0; i < array->size; ++i, data += metadata->object_size) {
                 _clear_childs((void*)data, words);
@@ -486,31 +508,23 @@ namespace sgcl::detail {
 
         // The sweep's destruction: children are nulled first, so the destructor touches no other dead object.
         void _destroy_garbage(Page* page, void* ptr) noexcept {
-            if (!page->metadata->destroy) {
+            if (!_has_destructor(page, ptr)) {
                 return;
             }
-            if (!page->metadata->is_array) {
-                _clear_childs(ptr, page->metadata->child_pointers.words());
-            } else if (auto metadata = ((ArrayBase*)ptr)->metadata.load(std::memory_order_acquire);
-                       metadata && !metadata->tracked_ptrs_only) {
-                _clear_array_childs((ArrayBase*)ptr, metadata);
+            if (page->metadata->is_array) {
+                _clear_array_childs((ArrayBase*)ptr, ((ArrayBase*)ptr)->metadata.load(std::memory_order_acquire));
+            } else {
+                _clear_childs(ptr, page->metadata->child_pointers.words(_cycle_number));
             }
-            _destroy(page, ptr);
+            page->metadata->destroy(ptr);
         }
 
-        static void _destroy(Page* page, void* ptr) noexcept {
-            auto destroy = page->metadata->destroy;
-            if (!destroy) {
-                return;
-            }
-            if (!page->metadata->is_array) {
-                destroy(ptr);
-            } else {
-                auto metadata = ((ArrayBase*)ptr)->metadata.load(std::memory_order_acquire);
-                if (metadata && !metadata->tracked_ptrs_only) {
-                    destroy(ptr);
-                }
-            }
+        // Whether destroying the object runs anything: tracked_ptrs that are a vector's elements just disappear. An
+        // array has its metadata before it has an owner that could drop it (ArrayMaker::make).
+        static bool _has_destructor(Page* page, void* ptr) noexcept {
+            return page->metadata->is_array
+                ? !((ArrayBase*)ptr)->metadata.load(std::memory_order_acquire)->tracked_ptrs_only
+                : page->metadata->destroy != nullptr;
         }
 
         // SPEC.md §4.7: every hook of the cycle runs before any child is nulled or destructor runs, at most once
@@ -544,11 +558,8 @@ namespace sgcl::detail {
         size_t _remove_garbage() noexcept {
             _finalize_garbage();
             // Keep what the hooks made reachable again, and everything it reaches, for this cycle.
-            _mark_updated<false>();
-            while (_reachable_pages) {
-                _mark_reachable();
-                _mark_updated<false>();
-            }
+            _mark_newly_protected();
+            _mark_to_fixpoint();
             size_t removed = 0;
             auto page = _unreachable_pages;
             _unreachable_pages = nullptr;
@@ -587,7 +598,6 @@ namespace sgcl::detail {
                     }
                     flag.registered &= flag.marked;
                 }
-                page->unreachable = false;
                 page = page->next_unreachable;
             }
             return removed;
@@ -672,6 +682,7 @@ namespace sgcl::detail {
         }
 
         void _cycle(uint64_t target, bool share_live_objects) noexcept {
+            ++_cycle_number;
             _share_live_objects = share_live_objects;
             // SPEC.md §4.6. The epoch opens first: a barrier that the demotion erases synchronizes with it (both are
             // RMWs on the slot state), so the threads, pages and objects registered next include everything that
@@ -687,11 +698,8 @@ namespace sgcl::detail {
             _mark_stack_roots();
             _live_object_count = 0;
             _mark_reachable();
-            _mark_updated<true>();
-            while (_reachable_pages) {
-                _mark_reachable();
-                _mark_updated<false>();
-            }
+            _mark_all_protected();
+            _mark_to_fixpoint();
             _last_live_object_count.store(_live_object_count, std::memory_order_relaxed);
             _last_removed = _remove_garbage();
             _share_live_objects = false;
@@ -743,9 +751,8 @@ namespace sgcl::detail {
                     auto sleep_time = _short_sleep ? config::ShortSleepTime : config::LongSleepTime;
                     _short_sleep = false;
                     sleep_cv.wait_for(lock, sleep_time, [this] {
-                        return !sleep_flag.load(std::memory_order_acquire)
-                            || _requested > _completed
-                            || process_state().collector_terminating.load(std::memory_order_relaxed);
+                        // Termination clears the flag too.
+                        return !sleep_flag.load(std::memory_order_acquire) || _requested > _completed;
                     });
                 }
                 MemoryCounters::reset_all();
@@ -773,7 +780,6 @@ namespace sgcl::detail {
                 fatal("collector::terminate() while this thread holds a pause_guard");
             }
             std::unique_lock<std::mutex> lock(_mutex);
-            process_state().collector_terminating.store(true, std::memory_order_release);
             waking_up();
             _cv_stopped.wait(lock, [this] { return _stopped; });
         }
@@ -784,6 +790,7 @@ namespace sgcl::detail {
         Page* _reachable_pages = {nullptr};
         Page* _unreachable_pages = {nullptr};
         Page* _registered_pages = {nullptr};
+        uint64_t _cycle_number = {0};
         size_t _live_object_count = {0};
         size_t _last_removed = {0};
         bool _share_live_objects = {false};

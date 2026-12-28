@@ -15,13 +15,6 @@ namespace sgcl::detail {
         : PointerPoolBase(_indexes, Size, Offset) {
         }
 
-        PointerPool(void* data) noexcept
-        : PointerPool() {
-            fill(data);
-        }
-
-        PointerPool* next = nullptr;
-
     private:
         void* _indexes[Size];
     };

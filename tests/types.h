@@ -26,6 +26,11 @@ using namespace sgcl;
 #define SGCL_TEST_ASAN 1
 #endif
 #endif
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define SGCL_TEST_TSAN 1
+#endif
+#endif
 #if defined(__SANITIZE_ADDRESS__)
 #define SGCL_TEST_ASAN 1
 #endif
@@ -201,6 +206,73 @@ inline bool collect_until(const std::function<bool()>& done, int cycles = 20) {
 inline void settle() {
     collector::force_collect(true);
     collector::force_collect(true);
+}
+
+// Keeps the collector thread inside a finalize hook, so what happens meanwhile does not depend on when it runs.
+class HeldCollector {
+public:
+    HeldCollector() {
+        {
+            tracked_ptr<Hook> hook = make_tracked<Hook>(this);
+        }
+        while (!_inside) {
+            collector::force_collect(false);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+
+    HeldCollector(const HeldCollector&) = delete;
+    HeldCollector& operator=(const HeldCollector&) = delete;
+
+    ~HeldCollector() {
+        release();
+    }
+
+    void release() {
+        _released = true;
+        while (!_left) {
+            std::this_thread::yield();
+        }
+    }
+
+private:
+    struct Hook {
+        explicit Hook(HeldCollector* o) noexcept
+        : owner(o) {
+        }
+
+        void sgcl_finalize() noexcept {
+            owner->_inside = true;
+            while (!owner->_released) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            owner->_left = true;
+        }
+
+        HeldCollector* owner;
+    };
+
+    std::atomic<bool> _inside = false;
+    std::atomic<bool> _released = false;
+    std::atomic<bool> _left = false;
+};
+
+// Runs `f(i)` on `count` threads that start together.
+inline void run_together(int count, const std::function<void(int)>& f) {
+    std::atomic<int> waiting = count;
+    std::vector<std::thread> threads;
+    for (int i = 0; i < count; ++i) {
+        threads.emplace_back([&, i] {
+            --waiting;
+            while (waiting) {
+                std::this_thread::yield();
+            }
+            f(i);
+        });
+    }
+    for (auto& thread : threads) {
+        thread.join();
+    }
 }
 
 // Runs `f` on another thread; a timeout fails the test and ends the process instead of hanging it.

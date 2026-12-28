@@ -17,8 +17,9 @@ namespace sgcl::detail {
         }
 
         ~Array() noexcept {
+            // Set before the storage has an owner that could destroy it (ArrayMaker::make).
             auto metadata = this->metadata.load(std::memory_order_acquire);
-            if (metadata && metadata->destroy) {
+            if (metadata->destroy) {
                 metadata->destroy(data, size);
             }
         }

@@ -1,0 +1,5 @@
+# Slowdowns that a change makes on purpose, so that `run.py compare` lets it pass. One entry is
+#
+#   <benchmark> <times slower, at most>: <what the time buys>
+#
+# It holds against the version before the change only: remove it in the next one.

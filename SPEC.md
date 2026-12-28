@@ -69,7 +69,7 @@ template<class T, class... A> unique_ptr<T> make_tracked(A&&... args);
 
 Allocates managed storage for one `T` and constructs it with `T(std::forward<A>(args)...)`. With no `args`, a trivially
 default-constructible `T` is value-initialized (zeroed) and any other `T` is default-initialized: value-initialization
-would zero the storage before the members are constructed and defeat layout discovery (§4.4). `T` is a complete,
+would zero the storage again while the collector may already trace it. `T` is a complete,
 non-array, non-void object type with `sizeof(T)` and `alignof(T)` within the limits of §8, and
 `std::is_nothrow_destructible_v<T>` (rejected at compile time otherwise). If the constructor throws, the exception
 propagates and the storage is reclaimed by a later cycle without running a destructor (§5). Out of memory is fatal
@@ -282,28 +282,30 @@ where the `tracked_ptr` object itself lives, decided once when it is constructed
    a per-thread *shadow stack* at the `tracked_ptr`'s distance from the thread's stack base. The collector scans every
    shadow stack once per cycle. A `tracked_ptr` near the stack pointer but elsewhere (a sanitizer's fake stack, a
    fiber's stack, a frame deeper than `MaxStackSize`) is an external root instead.
-2. **Child**: the `tracked_ptr` is constructed inside the managed allocation currently being constructed on this
-   thread (between `Constructing` and the end of the constructor; for vector elements, the element being constructed)
-   at an offset recorded in the type's child layout (§4.4). The cell is the `tracked_ptr` itself. It is not a root;
-   the collector reaches it by tracing its parent.
-3. **External root**: anything else, including a `tracked_ptr` constructed inside a managed allocation at an offset the
-   layout does not record (§4.4). The cell is a small managed allocation in state `UniqueLock`, so the referent stays
+2. **Child**: the `tracked_ptr` is constructed inside a managed object or an element of a managed container, by its
+   constructor or later (a `std::optional` member that is given a value). Its offset is recorded in the type's child
+   layout (§4.4). The cell is the `tracked_ptr` itself. It is not a root; the collector reaches it by tracing its
+   parent.
+3. **External root**: anything else. Two places inside managed memory count as elsewhere: storage of a trivially
+   default-constructible type (a buffer of `char`), whose objects are never traced, and, once an element of a vector is
+   constructed, what lies past the first `PageSize` bytes of the vector's storage. The cell is a small managed allocation in state `UniqueLock`, so the referent stays
    alive while the `tracked_ptr` exists. Cycles through external roots are never collected.
 
 Raw pointers, references and `this` are not roots.
 
 ### 4.4 Child layout discovery
 
-The collector needs, for each managed type, the offsets of the `tracked_ptr` cells inside it. They are discovered from
-the first construction of the type:
+The collector needs, for each managed type, the offsets of the `tracked_ptr` cells inside it. They are discovered as
+the cells are constructed:
 
-- Before the first successful construction, the storage is filled with the sentinel word `1` and the thread records the
-  type's layout map. Each child `tracked_ptr` constructed in the storage finds the sentinel at its address, records its
-  offset in the map and becomes null. When the constructor returns, the layout is published as final (release).
-- Every later construction zero-fills the storage first. A child `tracked_ptr` whose offset is in the final layout is
-  a child; one whose offset is not becomes an external root (§4.3), so a conditional member is never left untraced.
-- If the discovering constructor throws, the layout is not published and the next construction discovers again. A
-  vector element whose construction threw is zeroed at once; a `make_tracked` slot is filled again when it is reused.
+- Every construction zero-fills the storage first.
+- A `tracked_ptr` constructed in the storage records its offset in the type's layout map before anything is stored in
+  it. While a constructor runs, the thread knows the object; later the page registry and the page header lead to it.
+- Offsets are only added, at any time, and hold for every object of the type: a word that is a cell in one object and
+  not in another is foreign data in the other (below).
+- The collector reads a type's map once per cycle, after the process fence. An offset recorded later in the cycle is
+  missing from it, and the write barrier protects what is stored there until the next cycle reads the map again.
+- A vector element whose construction threw is zeroed at once.
 
 The collector reads every recorded offset of every live object of the type. In type-erased or variant storage the same
 offset may hold a cell in one object and foreign data (an integer, a raw pointer, a different callable's state) in
@@ -417,8 +419,8 @@ exit and no static destructor stops the collector.
   cycling until a cycle reclaims nothing, for at most 5 cycles, and starts none later than 1 s after the request, so
   threads that keep allocating cannot hold it for long. Objects still reachable then, or not reached by those cycles,
   are never finalized or destroyed. After termination, allocation keeps working and nothing is collected; the
-  collector cannot be restarted. Called before the collector exists, `terminate()` only sets the flag, and the
-  collector created later never starts.
+  collector cannot be restarted. Called before any other use of SGCL, `terminate()` leaves a
+  collector that never starts.
 
 ## 5. Behaviour per situation
 
@@ -430,7 +432,6 @@ exit and no static destructor stops the collector.
 | `T`'s constructor throws | slot → `BadAlloc`, the exception propagates unchanged; no destructor runs for the object (its members were destroyed by the language); the slot is reclaimed by a later cycle |
 | `T`'s constructor stores `this` into a `tracked_ptr` (anywhere) and returns | the object stays `Constructing` until the constructor returns, then is owned by the `unique_ptr` as usual |
 | `T`'s constructor stores `this` and then throws | the leaked `tracked_ptr` refers to a dead slot. The write barrier never revives a `BadAlloc` slot and no destructor ever runs for it; while the leaked pointer refers to it the slot is traced (its members were destroyed, so it holds no references) and counted live, and it is reclaimed once nothing refers to it. Using the leaked pointer is the program's use-after-destruction, as in plain C++ |
-| The first constructor of a type throws during layout discovery | discovery restarts on the next construction (§4.4) |
 
 ### 5.2 `vector`
 
@@ -538,8 +539,8 @@ Each handoff between a mutator and the collector is a release store paired with 
 | new page pushed on the thread's page list | page-list head load |
 | new thread record pushed (CAS) | thread-list head load |
 | thread record `is_deleted` | `is_deleted` before dropping the record |
-| child layout `final` | `final` before compacting the layout |
-| array header written, then slot state `UniqueLock` | slot states read, then a fence before tracing |
+| child offset recorded, before the first store to that cell | the type's map, read after the process fence |
+| array header written, then slot state `UniqueLock`; the handover to `Reachable` | slot states read, then a fence before tracing |
 | array `metadata` after the elements are zeroed | `metadata` before tracing the elements |
 | a child cell's initial null (a relaxed atomic store: the storage may already be traced, and null needs no ordering) | child-field loads while tracing |
 | page registry bit set (release) after the page header word | registry lookup (acquire) before reading the header |

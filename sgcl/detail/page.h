@@ -102,11 +102,12 @@ namespace sgcl::detail {
             } else if constexpr(S == State::Reachable) {
                 // The write barrier (SPEC.md §4.2, §4.5): only Used is promoted. UniqueLock and Constructing keep
                 // their protection (a store is an alias, not a handover), and a dead or free slot is never revived.
-                // A Reachable read here may predate the collector's demotion: the process fence that follows the
-                // demotion makes this thread's preceding cell store visible to the cycle anyway.
+                // A Reachable seen here, by the load or by a failed exchange (another thread's barrier was first), may
+                // predate the collector's demotion: the process fence that follows the demotion makes this thread's
+                // preceding cell store visible to the cycle anyway.
                 auto current = state.load(std::memory_order_relaxed);
-                while (current == State::Used
-                       && !state.compare_exchange_weak(current, State::Reachable, std::memory_order_relaxed)) {
+                if (current == State::Used) {
+                    state.compare_exchange_strong(current, State::Reachable, std::memory_order_relaxed);
                 }
                 page->state_updated.store(true, std::memory_order_release);
             } else {
@@ -117,7 +118,8 @@ namespace sgcl::detail {
         // A unique_ptr gives its object to a tracked_ptr: UniqueLock -> Reachable.
         static void hand_over(const void* p) noexcept {
             auto page = Page::page_of(p);
-            page->states()[page->index_of(p)].store(State::Reachable, std::memory_order_relaxed);
+            // release: whoever reads this state sees what the previous one published, an array's header too.
+            page->states()[page->index_of(p)].store(State::Reachable, std::memory_order_release);
             page->state_updated.store(true, std::memory_order_release);
         }
 
@@ -128,7 +130,6 @@ namespace sgcl::detail {
         const unsigned object_count;
         size_t alloc_size = 0;
         bool reachable = {false};
-        bool unreachable = {false};
         bool is_used = {true};
         bool is_last_registered = {false};
         std::atomic_bool object_created = {false};

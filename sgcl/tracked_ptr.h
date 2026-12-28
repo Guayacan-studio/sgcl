@@ -186,16 +186,41 @@ namespace sgcl {
                 }
                 auto& c = thread.construction;
                 auto cell = (uintptr_t)&_raw_ptr;
-                if (cell - c.base < c.size && c.layout->claim(&_raw_ptr, cell - c.base)) {
-#ifndef SGCL_ARCH_X86_64
-                    _ref = _encode(&_raw_ptr, 0);
-#endif
-                    // An atomic store, not a constructor: the collector may already trace this storage, and reads it
-                    // as a RawPointer like every cell.
-                    reinterpret_cast<RawPointer*>(&_raw_ptr)->store(nullptr, std::memory_order_relaxed);
-                    return true;
+                if (cell - c.base < c.size) {
+                    c.layout->add(cell - c.base);
+                } else if (!_add_to_layout(cell)) {
+                    return false;
                 }
-                return false;
+#ifndef SGCL_ARCH_X86_64
+                _ref = _encode(&_raw_ptr, 0);
+#endif
+                // An atomic store, not a constructor: the collector may already trace this storage, and reads it as a
+                // RawPointer like every cell.
+                reinterpret_cast<RawPointer*>(&_raw_ptr)->store(nullptr, std::memory_order_relaxed);
+                return true;
+            }
+
+            // Records a cell in the layout of the managed object it lies in, whose construction is over or suspended:
+            // a std::optional or std::variant member that is given its tracked_ptr later. False when it lies in none
+            // the collector would trace.
+            SGCL_NOINLINE static bool _add_to_layout(uintptr_t cell) noexcept {
+                if (!process_state().pages.contains((void*)cell)) {
+                    return false;
+                }
+                auto object = (uintptr_t)Page::base_address_of((void*)cell);
+                auto metadata = Page::page_of((void*)cell)->metadata;
+                auto layout = &metadata->child_pointers;
+                auto offset = cell - object;
+                if (metadata->is_array) {
+                    auto element = ((ArrayBase*)object)->metadata.load(std::memory_order_acquire);
+                    layout = &element->child_pointers;
+                    offset = (offset - ArrayDataOffset) % element->object_size;
+                }
+                if (!layout->size) {
+                    return false;
+                }
+                layout->add(offset);
+                return true;
             }
 
             // Constructs this pointer from `p`, whose referent is `value` as this pointer's element type.
@@ -262,7 +287,7 @@ namespace sgcl {
         using element_type = T;
 
         // User-provided, not defaulted: `: tracked_ptr()` in the other constructors would otherwise value-initialize,
-        // zeroing the cell before the base constructor reads the layout-discovery sentinel (SPEC.md §4.4).
+        // zeroing without an atomic a cell that the collector may already trace.
         tracked_ptr() noexcept
         : Base() {
         }

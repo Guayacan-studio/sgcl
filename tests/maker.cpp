@@ -254,15 +254,15 @@ namespace {
     };
 }
 
-// SPEC §4.4: a member whose offset the layout does not record becomes an external root.
-TEST(Maker_Tests, ConditionalMemberIsAnExternalRoot) {
+// SPEC §4.4: a member that the first objects of the type did not have is a child in the others.
+TEST(Maker_Tests, ConditionalMemberIsAChild) {
     {
         tracked_ptr<ConditionalHolder> first = make_tracked<ConditionalHolder>(0, false);
         tracked_ptr<ConditionalHolder> later = make_tracked<ConditionalHolder>(1, true);
         ASSERT_TRUE(later->member.has_value());
-        EXPECT_TRUE(TrackedPtrAccess::external(*later->member));
+        EXPECT_TRUE(TrackedPtrAccess::child(*later->member));
         first->member.emplace(make_tracked<ConditionalReferent>(2));
-        EXPECT_TRUE(TrackedPtrAccess::external(*first->member));
+        EXPECT_TRUE(TrackedPtrAccess::child(*first->member));
         sgcl::vector<tracked_ptr<ConditionalHolder>> many;
         for (int i = 0; i < 50; ++i) {
             many.push_back(make_tracked<ConditionalHolder>(10 + i, i % 2 == 0));

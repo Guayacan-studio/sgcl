@@ -70,8 +70,16 @@ namespace {
     struct Phoenix;
     std::unique_ptr<tracked_ptr<Phoenix>> phoenix_home;
 
+    struct EggTag;
+    using Egg = Probe<EggTag>;
+
+    struct Nest {
+        tracked_ptr<Egg> egg = make_tracked<Egg>(19);
+    };
+
     struct Phoenix {
         tracked_ptr<int> payload = make_tracked<int>(17);
+        tracked_ptr<Nest> nest = make_tracked<Nest>();
 
         void sgcl_finalize() noexcept {
             ++hooks;
@@ -103,6 +111,8 @@ TEST(Finalize_Tests, ResurrectionAndAtMostOnce) {
     EXPECT_EQ(Phoenix::destroyed.load(), 0);
     ASSERT_NE(*phoenix_home, nullptr);
     EXPECT_EQ(*(*phoenix_home)->payload, 17);
+    EXPECT_EQ(Egg::alive(), 1);
+    EXPECT_EQ((*phoenix_home)->nest->egg->value, 19);
     ASSERT_NE((*phoenix_home)->extra, nullptr);
     EXPECT_EQ(*(*phoenix_home)->extra, 18);
     phoenix_home->reset();
@@ -110,6 +120,7 @@ TEST(Finalize_Tests, ResurrectionAndAtMostOnce) {
     settle();
     EXPECT_EQ(Phoenix::hooks.load(), 1);
     EXPECT_EQ(Phoenix::destroyed.load(), 1);
+    EXPECT_EQ(Egg::alive(), 0);
     phoenix_home.reset();
 }
 

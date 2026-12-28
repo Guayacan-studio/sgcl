@@ -410,3 +410,67 @@ TEST(UnorderedMap_Test, DrainFromTheFrontAndReinsertBehindIt) {
     map.clear();
     EXPECT_EQ(map.begin(), map.end());
 }
+
+TEST(UnorderedMap_Test, CollidingKeysWithOtherHashes) {
+    struct Identity {
+        size_t operator()(int k) const noexcept {
+            return size_t(k);
+        }
+    };
+    static int compared;
+    compared = 0;
+    struct Counting {
+        bool operator()(int a, int b) const noexcept {
+            ++compared;
+            return a == b;
+        }
+    };
+    sgcl::unordered_map<int, int, Identity, Counting> map;
+    // One chain of the eight buckets.
+    for (int k : {0, 8, 16, 24}) {
+        map.insert_or_assign(k, k + 1);
+    }
+    for (int k : {0, 8, 16, 24}) {
+        ASSERT_NE(map.find(k), map.end());
+        EXPECT_EQ(map.find(k)->second, k + 1);
+    }
+    EXPECT_EQ(map.find(32), map.end());
+    EXPECT_EQ(map.erase(32), 0u);
+    // Each key was compared with itself only.
+    EXPECT_EQ(compared, 8);
+    EXPECT_EQ(map.erase(8), 1u);
+    EXPECT_EQ(map.find(8), map.end());
+    EXPECT_EQ(map.size(), 3u);
+    // Past the end there is nothing more.
+    auto end = map.end();
+    ++end;
+    EXPECT_EQ(end, map.end());
+    // Emptied without shrinking.
+    for (int k : {0, 16, 24}) {
+        map.erase(k);
+    }
+    EXPECT_EQ(map.begin(), map.end());
+    EXPECT_EQ(map.begin(), map.end());
+    map.insert_or_assign(3, 4);
+    EXPECT_EQ(map.begin()->first, 3);
+}
+
+// SPEC §4.8: with at most three elements for four buckets, keys that are their own hash have a bucket each, in order.
+TEST(UnorderedMap_Test, LoadFactor) {
+    struct Identity {
+        size_t operator()(int k) const noexcept {
+            return size_t(k);
+        }
+    };
+    sgcl::unordered_map<int, int, Identity> map;
+    for (int k = 0; k < 3000; ++k) {
+        map.insert_or_assign(k, k);
+        if (k < 100 || k % 97 == 0) {
+            int next = 0;
+            for (auto& element : map) {
+                ASSERT_EQ(element.first, next++) << "of " << k + 1;
+            }
+            ASSERT_EQ(next, k + 1);
+        }
+    }
+}
